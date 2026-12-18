@@ -47,7 +47,7 @@ Open https://localhost:5175 (or http://localhost:5176, which needs no certificat
 - **Find source** (in Search): paste text copied from a terminal or Slack to find the message it came from. Markdown markers, backticks, link targets, smart quotes, bullets and line wrapping are ignored: both sides are normalised, the paste is cut into a few distinctive eight-word windows, each is looked up in a trigram index, and messages are ranked by how many windows they contain. The original reply ranks above later prompts that quoted it.
 - **Search**: full-text search with filters (project, role, kind, dates, thinking, meta, subagents), highlighted matches, and deep links (`/?view=search&q=...`).
 - **Sessions**: projects, their sessions, and the transcript: rendered markdown, one collapsible line per tool call with its result, collapsed thinking, compaction boundaries, subagent runs nested under the call that started them, and a copy-ref and copy-text button on every message. Opening a ref (`/s/<session>/<uuid>`) in a browser lands on that message.
-- **Live**: every [herdr](https://github.com/ogulcancelik/herdr) pane running Claude, with its workspace, tab, status (idle, working, blocked, done) and session, and a **Focus pane** button.
+- **Live**: every [herdr](https://herdr.dev) pane running Claude, with its workspace, tab, status (idle, working, blocked, done) and session, and a **Focus pane** button.
 - **Status**: scans, mirror size, sessions that exist only in the archive, the coverage floor, index lag, parse errors, unknown record types and Claude Code versions.
 
 ### herdr (optional)
