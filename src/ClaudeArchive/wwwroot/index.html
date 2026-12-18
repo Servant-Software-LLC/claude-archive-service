@@ -1,0 +1,5 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Claude Archive</title></head>
+<body><h1>Claude Archive</h1><pre id="s">Loading status…</pre>
+<script>fetch('/api/status').then(r => r.json()).then(j => s.textContent = JSON.stringify(j, null, 2));</script>
+</body></html>

@@ -27,7 +27,7 @@ Goals, in priority order:
 3. **A thorough dashboard** for browsing and reading sessions. It includes a **Recent** feed of the latest prompts and responses across every session (§11a), a **Digest** of what changed since you last looked (§11b), and AI **Insights** with **Open loops** (§11c).
 4. **An MCP server** so agents can search and read past sessions ("what did we decide about Y last month?").
 
-Non-goals for v1: other agents (Codex, Cursor), multi-machine sync (no `machine` column; §15), cloud hosting, editing transcripts. Cross-linking with the Slack archiver is a permanent non-goal: the tools stay independent (§15).
+Non-goals for v1: other agents (Codex, Cursor; #4), multi-machine sync (no `machine` column; §15), cloud hosting, editing transcripts. Cross-linking with the Slack archiver is a permanent non-goal: the tools stay independent (§15).
 
 ## 2. Ownership and portability
 
@@ -52,7 +52,7 @@ The owner already built `slack-archive-service`, a sibling tool that archives Sl
 | Local AI | `Llm.cs`: an OpenAI-compatible client for llama.cpp. It uses an already-running server on `:8080` if there is one; otherwise it starts its own on `:8091` with a random per-start API key, stops it after 10 idle minutes, and reads `n_ctx` from `/props` to size prompts (about 3 chars per token, 60 % of context). It disables thinking, uses JSON-schema-constrained output, and strips `<think>` | Same design, but **the endpoint is a setting, not llama.cpp-specific** (§15 `llm-paths`). `Llm:Url`, `Llm:Model` and `Llm:ApiKey` name an existing OpenAI-compatible server (on the owner's main machine, Splash, which needs the model name and key in every request). Use it only after checking `/v1/models` lists `Llm:Model`: a port answering proves nothing about which model answers. Otherwise (e.g. a machine where Splash isn't approved), start our own llama.cpp from `Llm:ServerPath`/`Llm:ModelPath` on **8093** (§15 `llm-port`) with a random per-start key, stopped after 10 idle minutes. Size prompts from `/props` `n_ctx` when the server has it, else from `Llm:ContextTokens`. Verify in Phase 8 that the chosen server honours JSON-schema-constrained output; if not, fall back to JSON mode with validation and retry |
 | Insights | `Insights.cs`: summaries cached per conversation, keyed on its latest message, then one pass over the numbered summaries returning `{title, summary, urgency, refs[]}` items (`burning`, `interesting`, `affecting_me`) stored as JSON in `insights(kind, json, created)`. On-demand summary button. `Redact()` regex before anything reaches the model | Same shape, adapted in §11c |
 | Digest | `/api/digest`: `saved_searches(id, name, q, ..., seen_until)` with a "new" count, a global `digest_seen` timestamp in `meta`, and `POST /api/digest/seen` | Same mechanics, different sections (§11b) |
-| About me | A generated profile from Claude Code prompts and `/context-save` files | **Not copied.** The Slack archiver already builds it from the same data, and two copies would drift. Revisit only if this tool needs a profile on a machine without the Slack archiver |
+| About me | A generated profile from Claude Code prompts and `/context-save` files | **Not copied.** The Slack archiver already builds it from the same data, and two copies would drift. Revisit only if this tool needs a profile on a machine without the Slack archiver (#3) |
 | Security | Localhost only, Host filtering, Origin check | Yes |
 | Tests | `dotnet test`; CI on Linux with `--filter "Category!=macOS"` | Yes |
 
@@ -96,7 +96,7 @@ Store raw but don't index: `attachment`, `queue-operation`, `tools-used`, `permi
 
 ## 5. Archiving design
 
-1. **Raw mirror first (the "never lose it" guarantee).** Copy every source file into `data/raw/` with the same relative layout: main JSONL, `subagents/` (with `.meta.json`), `tool-results/`, `memory/` and `history.jsonl`. Copy on change, and **never delete from the mirror**, even when the source disappears. Compression can wait. Plain copies are simpler, and 430 MB a month is fine. Mark it `ponytail: compress (gzip) files untouched for 7+ days if data/ grows past a few GB`.
+1. **Raw mirror first (the "never lose it" guarantee).** Copy every source file into `data/raw/` with the same relative layout: main JSONL, `subagents/` (with `.meta.json`), `tool-results/`, `memory/` and `history.jsonl`. Copy on change, and **never delete from the mirror**, even when the source disappears. Compression can wait. Plain copies are simpler, and 430 MB a month is fine. Mark it `ponytail: compress (gzip) files untouched for 7+ days if data/ grows past a few GB` (tracked in #1).
 2. **Change detection.** A `FileSystemWatcher` on `projects/` (debounced, ~5 s) plus a full rescan every 10 minutes, and once at startup so a laptop that slept catches up. For each file, track `(path, size, mtime, sha256 of first 4 KB)`:
    - size grew and the head is unchanged → append-only. Ingest from the last byte offset.
    - size shrank or the head changed → the file was rewritten. Re-copy it and re-ingest the whole file.
@@ -230,7 +230,7 @@ The **Open in herdr** button opens a new herdr tab in the session's directory an
 
 **Without herdr** (not installed, or `Herdr:Enabled=false`), the button becomes **Copy resume command**. It copies `cd '<cwd>' && claude --resume <sessionId>` to the clipboard, still restoring a pruned transcript first. MCP's `locate_session` returns the same command. Agents get the information but can't open tabs, so there's no MCP tool that launches anything.
 
-Later, only if asked: reuse the existing tab for that repo by splitting a pane (`herdr pane split`) instead of opening a new tab.
+Later, only if asked (#2): reuse the existing tab for that repo by splitting a pane (`herdr pane split`) instead of opening a new tab.
 
 Keep all herdr calls in one small file (`Herdr.cs`) behind a bool `Herdr:Enabled`. One file, not an interface. tmux, zellij and others can be added later if someone asks.
 
