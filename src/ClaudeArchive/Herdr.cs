@@ -34,13 +34,21 @@ sealed class Herdr(IConfiguration cfg, ArchivePaths paths, Db db, ILogger<Herdr>
     public DateTimeOffset? LastPoll { get; private set; }
     public string? LastError { get; private set; }
 
+    /// <summary>Claude panes in the last poll that couldn't be matched to a session (no agent_session, no pid marker).</summary>
+    public int UnmappedPanes { get; private set; }
+
+    string? _callError; // the first failed herdr call of the current poll
+
     public bool Enabled => cfg.GetValue("Herdr:Enabled", true) && Exe != null;
 
     string? Exe => _exe ??= cfg["Herdr:Path"] is { Length: > 0 } p ? p : FindOnPath("herdr");
 
     static string? FindOnPath(string name)
     {
-        var dirs = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator).Append("/opt/homebrew/bin").Append("/usr/local/bin");
+        // launchd gives the service a minimal PATH, so also try the usual install folders (herdr's installer uses ~/.local/bin).
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var dirs = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
+            .Append(Path.Combine(home, ".local", "bin")).Append("/opt/homebrew/bin").Append("/usr/local/bin");
         return dirs.Select(d => Path.Combine(d, name)).FirstOrDefault(File.Exists);
     }
 
@@ -62,24 +70,30 @@ sealed class Herdr(IConfiguration cfg, ArchivePaths paths, Db db, ILogger<Herdr>
         if (!Enabled) return _live = new Dictionary<string, LivePane>();
         try
         {
+            _callError = null;
             var panes = Result("pane", "list")?.GetProperty("panes");
-            if (panes is not { ValueKind: JsonValueKind.Array } list) return _live;
+            if (panes is not { ValueKind: JsonValueKind.Array } list)
+            {
+                LastError = _callError ?? "herdr pane list returned no panes array";
+                return _live;
+            }
             var tabs = Labels(Result("tab", "list"), "tabs", "tab_id");
             var workspaces = Labels(Result("workspace", "list"), "workspaces", "workspace_id");
             Dictionary<int, string>? byPid = null;
             var map = new Dictionary<string, LivePane>(StringComparer.Ordinal);
+            var unmapped = 0;
             foreach (var p in list.EnumerateArray())
             {
                 if (Parser.Str(p, "agent") != "claude") continue;
                 var paneId = Parser.Str(p, "pane_id");
                 if (paneId == null) continue;
-                var sid = p.TryGetProperty("agent_session", out var s) && s.ValueKind == JsonValueKind.Object ? Parser.Str(s, "value") : null;
+                var sid = p.TryGetProperty("agent_session", out var s) ? AgentSessionId(s) : null;
                 if (sid == null)
                 {
                     byPid ??= (Markers?.Invoke() ?? MarkerPids()).ToDictionary(kv => kv.Value, kv => kv.Key);
                     sid = PanePids(paneId).Select(pid => byPid.GetValueOrDefault(pid)).FirstOrDefault(x => x != null);
                 }
-                if (sid == null || !Api.ValidSessionId(sid)) continue;
+                if (sid == null || !Api.ValidSessionId(sid)) { unmapped++; continue; }
                 var tab = Parser.Str(p, "tab_id");
                 var ws = Parser.Str(p, "workspace_id");
                 map[sid] = new LivePane(sid, paneId, tab, tab == null ? null : tabs.GetValueOrDefault(tab), ws,
@@ -87,7 +101,8 @@ sealed class Herdr(IConfiguration cfg, ArchivePaths paths, Db db, ILogger<Herdr>
                     Parser.Str(p, "foreground_cwd") ?? Parser.Str(p, "cwd"), p.TryGetProperty("focused", out var f) && f.ValueKind == JsonValueKind.True);
             }
             LastPoll = DateTimeOffset.Now;
-            LastError = null;
+            LastError = _callError;
+            UnmappedPanes = unmapped;
             return _live = map;
         }
         catch (Exception e) when (e is JsonException or InvalidOperationException or KeyNotFoundException or IOException)
@@ -98,10 +113,25 @@ sealed class Herdr(IConfiguration cfg, ArchivePaths paths, Db db, ILogger<Herdr>
         }
     }
 
+    /// <summary>
+    /// The session id in herdr's agent_session (AgentSessionInfo): <c>kind: "id"</c> is the id itself, <c>kind: "path"</c>
+    /// is the transcript's path (<c>&lt;sessionId&gt;.jsonl</c>). Anything else is null, so the caller falls back to the pid.
+    /// </summary>
+    internal static string? AgentSessionId(JsonElement s)
+    {
+        if (s.ValueKind != JsonValueKind.Object || Parser.Str(s, "value") is not { Length: > 0 } value) return null;
+        var id = Parser.Str(s, "kind") == "path" ? Path.GetFileNameWithoutExtension(value) : value;
+        return Api.ValidSessionId(id) ? id : null;
+    }
+
     JsonElement? Result(params string[] args)
     {
-        var (code, stdout, _) = Run(Exe!, args, TimeSpan.FromSeconds(10));
-        if (code != 0 || string.IsNullOrWhiteSpace(stdout)) return null;
+        var (code, stdout, err) = Run(Exe!, args, TimeSpan.FromSeconds(10));
+        if (code != 0 || string.IsNullOrWhiteSpace(stdout))
+        {
+            _callError ??= $"herdr {string.Join(' ', args.Take(2))} failed (exit {code}): {(err.Trim() is { Length: > 0 } e ? e : "no output")}";
+            return null;
+        }
         using var doc = JsonDocument.Parse(stdout);
         return doc.RootElement.TryGetProperty("result", out var r) ? r.Clone() : null;
     }
@@ -118,6 +148,8 @@ sealed class Herdr(IConfiguration cfg, ArchivePaths paths, Db db, ILogger<Herdr>
     IEnumerable<int> PanePids(string paneId)
     {
         if (Result("pane", "process-info", "--pane", paneId) is not { } r) yield break;
+        // herdr 0.7 nests the list (result.process_info.foreground_processes); accept the flat shape too.
+        if (r.TryGetProperty("process_info", out var info) && info.ValueKind == JsonValueKind.Object) r = info;
         if (!r.TryGetProperty("foreground_processes", out var procs) || procs.ValueKind != JsonValueKind.Array) yield break;
         foreach (var p in procs.EnumerateArray())
             if (p.TryGetProperty("pid", out var pid) && pid.TryGetInt32(out var n)) yield return n;

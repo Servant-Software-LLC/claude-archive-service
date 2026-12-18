@@ -33,7 +33,7 @@ static class Status
             coverage_floor = db.Scalar(MainTranscript("MIN(mtime)")) is long ms
                 ? DateTimeOffset.FromUnixTimeMilliseconds(ms).UtcDateTime : (DateTime?)null,
             cleanup_period_days = cleanup,
-            herdr = new { enabled = herdr.Enabled, live_panes = herdr.Live.Count, last_poll = herdr.LastPoll, error = herdr.LastError },
+            herdr = new { enabled = herdr.Enabled, live_panes = herdr.Live.Count, unmapped_panes = herdr.UnmappedPanes, last_poll = herdr.LastPoll, error = herdr.LastError },
             llm = llm.State,
             summaries = db.Count("SELECT COUNT(*) FROM session_summaries"),
             indexing = indexer.Running,

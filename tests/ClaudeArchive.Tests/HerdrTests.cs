@@ -32,7 +32,7 @@ public class HerdrTests : IDisposable
             """, "");
         _replies["tab list"] = (0, """{"id":"2","result":{"type":"tab_list","tabs":[{"tab_id":"t1","label":"widget"},{"tab_id":"t2","label":"shell"}]}}""", "");
         _replies["workspace list"] = (0, """{"id":"3","result":{"type":"workspace_list","workspaces":[{"workspace_id":"w1","label":"main"}]}}""", "");
-        _replies["pane process-info"] = (0, """{"id":"4","result":{"foreground_processes":[{"pid":4242,"name":"claude"}]}}""", "");
+        _replies["pane process-info"] = (0, """{"id":"4","result":{"process_info":{"foreground_processes":[{"pid":4242,"name":"claude"}],"pane_id":"w1:p1"},"type":"pane_process_info"}}""", "");
         _replies["tab create"] = (0, """{"id":"5","result":{"type":"tab_created","tab":{"tab_id":"t9"},"root_pane":{"pane_id":"p9"}}}""", "");
         _replies["agent start"] = (0, """{"id":"6","result":{}}""", "");
         _replies["agent focus"] = (0, """{"id":"7","result":{}}""", "");
@@ -68,6 +68,63 @@ public class HerdrTests : IDisposable
         Assert.Equal(("p1", "widget", "main", "working"), (a.PaneId, a.TabLabel, a.WorkspaceLabel, a.Status));
         var b = live["cccccccc-0000-0000-0000-000000000003"]; // no agent_session: found through the pane's pid
         Assert.Equal(("p2", "blocked"), (b.PaneId, b.Status));
+        Assert.Contains(_calls, c => c.SequenceEqual(new[] { "/fake/herdr", "pane", "process-info", "--pane", "p2" }));
+    }
+
+    const string ById = "dddddddd-0000-0000-0000-000000000004", ByPath = "eeeeeeee-0000-0000-0000-000000000005", ByPid = "cccccccc-0000-0000-0000-000000000003";
+
+    [Theory]
+    [InlineData("""{"agent":"claude","kind":"id","source":"herdr:claude","value":"dddddddd-0000-0000-0000-000000000004"}""", ById)]
+    [InlineData("""{"agent":"claude","kind":"path","source":"herdr:claude","value":"/h/.claude/projects/-h-repo/eeeeeeee-0000-0000-0000-000000000005.jsonl"}""", ByPath)]
+    [InlineData("""{"agent":"claude","kind":"path","source":"herdr:claude","value":"/h/.claude/projects/-h-repo/notes.txt"}""", null)]
+    [InlineData("""{"agent":"claude","kind":"id","source":"herdr:claude","value":""}""", null)]
+    [InlineData("null", null)]
+    public void Reads_agent_session_as_an_id_or_a_transcript_path(string json, string? expected)
+    {
+        using var doc = System.Text.Json.JsonDocument.Parse(json);
+        Assert.Equal(expected, Herdr.AgentSessionId(doc.RootElement));
+    }
+
+    [Fact]
+    public void Maps_a_path_agent_session_and_falls_back_to_the_pid_when_it_is_unusable()
+    {
+        _replies["pane list"] = (0, $$$"""
+            {"id":"1","result":{"type":"pane_list","panes":[
+              {"pane_id":"p1","tab_id":"t1","workspace_id":"w1","agent":"claude","agent_status":"idle",
+               "agent_session":{"agent":"claude","kind":"path","source":"herdr:claude","value":"/h/.claude/projects/-h-repo/{{{ByPath}}}.jsonl"}},
+              {"pane_id":"p2","tab_id":"t1","workspace_id":"w1","agent":"claude","agent_status":"idle",
+               "agent_session":{"agent":"claude","kind":"path","source":"herdr:claude","value":"/h/somewhere/else.log"}}]}}
+            """, "");
+        _markers = new() { [ByPid] = 4242 };
+        var live = NewHerdr().Poll();
+        Assert.Equal("p1", live[ByPath].PaneId);
+        Assert.Equal("p2", live[ByPid].PaneId); // unusable path: found through the pane's pid instead of dropped
+    }
+
+    [Fact]
+    public void Accepts_the_flat_process_info_shape_too()
+    {
+        _replies["pane process-info"] = (0, """{"id":"4","result":{"foreground_processes":[{"pid":4242,"name":"claude"}]}}""", "");
+        _markers = new() { [ByPid] = 4242 };
+        Assert.Equal("p2", NewHerdr().Poll()[ByPid].PaneId);
+    }
+
+    [Fact]
+    public void Reports_failed_calls_and_unmatched_panes_instead_of_failing_silently()
+    {
+        var h = NewHerdr();
+        var listing = _replies["pane list"];
+        _replies["pane list"] = (1, "", "no herdr server running");
+        Assert.Empty(h.Poll());
+        Assert.Contains("no herdr server running", h.LastError);
+
+        _replies["pane list"] = listing;
+        _replies["pane process-info"] = (1, "", "pane gone");
+        var live = h.Poll();
+        Assert.Single(live); // the agent_session pane still maps
+        Assert.Equal(1, h.UnmappedPanes); // the pid pane can't be matched
+        Assert.Contains("process-info", h.LastError);
+        Assert.Contains("pane gone", h.LastError);
     }
 
     [Fact]

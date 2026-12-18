@@ -682,7 +682,7 @@ async function Status() {
       <tr><td>Coverage floor</td><td>${s.coverage_floor ? when(Date.parse(s.coverage_floor) / 1000) : "none yet"} (Claude Code keeps ${s.cleanup_period_days} days)</td></tr>
       <tr><td>Local AI</td><td>${!s.llm.enabled ? "off" : s.llm.model ? `${esc(s.llm.model)} (${s.llm.source === "own" ? esc(s.llm.own_server || "own llama.cpp") : "configured server"})`
         : s.llm.error ? esc(s.llm.error) : `not checked yet (${esc(s.llm.configured)})`} · ${num(s.summaries)} session summaries</td></tr>
-      <tr><td>herdr</td><td>${s.herdr.enabled ? `${s.herdr.live_panes} Claude panes · polled ${when(s.herdr.last_poll ? Date.parse(s.herdr.last_poll) / 1000 : null)}${s.herdr.error ? ` · ${esc(s.herdr.error)}` : ""}` : "not available"}</td></tr>
+      <tr><td>herdr</td><td>${s.herdr.enabled ? `${s.herdr.live_panes} Claude panes${s.herdr.unmapped_panes ? ` (${s.herdr.unmapped_panes} not matched to a session)` : ""} · polled ${when(s.herdr.last_poll ? Date.parse(s.herdr.last_poll) / 1000 : null)}${s.herdr.error ? ` · ${esc(s.herdr.error)}` : ""}` : "not available"}</td></tr>
       <tr><td>Raw mirror contract</td><td>version ${s.contract_version}</td></tr>
     </table>
     <h3>Index</h3><table class="kv">
