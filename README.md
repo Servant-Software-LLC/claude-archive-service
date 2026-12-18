@@ -96,7 +96,12 @@ A session is summarised once it has been idle for 30 minutes (`Summaries:IdleMin
 
 ### herdr (optional)
 
-When `herdr` is on `PATH` (or `Herdr:Path` points at it) the service polls `herdr pane list` every 15 seconds and maps each Claude pane to its session, through herdr's `agent_session`, or through the pane's process id and Claude Code's `~/.claude/sessions/<pid>.json` marker. Sessions open in a pane get a badge with the tab name and status, and a **Focus pane** button.
+When `herdr` is found (`Herdr:Path`, else `PATH`, `~/.local/bin`, `/opt/homebrew/bin` or `/usr/local/bin`) the service polls `herdr pane list` every 15 seconds and maps each Claude pane to its session:
+
+- through herdr's `agent_session`, when herdr's Claude integration reports one (`kind: "id"`, or `kind: "path"` to the transcript);
+- otherwise through the pane's process id (`herdr pane process-info`) and Claude Code's `~/.claude/sessions/<pid>.json` marker.
+
+Either way works, so the integration is optional. Sessions open in a pane get a badge with the tab name and status, and a **Focus pane** button. If a herdr call fails, or a Claude pane can't be matched to a session, Status says so (`herdr.error`, `herdr.unmapped_panes`).
 
 Every other session has **Open in herdr**, which:
 

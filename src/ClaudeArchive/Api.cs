@@ -172,7 +172,7 @@ static class Api
             var sessions = db.Sessions(kind: null, ids: panes.Select(p => p.SessionId).ToList(), limit: 500).ToDictionary(s => (string)s["id"]!);
             return new
             {
-                enabled = herdr.Enabled, last_poll = herdr.LastPoll, error = herdr.LastError,
+                enabled = herdr.Enabled, last_poll = herdr.LastPoll, error = herdr.LastError, unmapped_panes = herdr.UnmappedPanes,
                 panes = panes.OrderBy(p => p.WorkspaceLabel).ThenBy(p => p.TabLabel).Select(p => new
                 {
                     pane = p, title = sessions.GetValueOrDefault(p.SessionId)?["title"], project = sessions.GetValueOrDefault(p.SessionId)?["project"],
