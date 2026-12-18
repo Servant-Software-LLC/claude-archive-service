@@ -13,3 +13,6 @@ TestResults/
 
 # Charter review logs (may hold local paths from review comments)
 *.charter.review/
+
+# This machine's settings (model paths, local server URLs)
+appsettings.Local.json

@@ -2,6 +2,8 @@ using System.Globalization;
 using ClaudeArchive;
 
 var builder = WebApplication.CreateBuilder(args);
+// This machine's settings (model paths, a local server's URL), never committed. Environment variables still win.
+builder.Configuration.AddJsonFile("appsettings.Local.json", optional: true, reloadOnChange: false).AddEnvironmentVariables();
 
 var paths = ArchivePaths.From(builder.Configuration, builder.Environment.ContentRootPath);
 paths.EnsureDataDir();
@@ -36,6 +38,12 @@ builder.Services.AddSingleton(sp =>
 });
 builder.Services.AddSingleton(sp => new OpenLoops(db, paths, builder.Configuration) { Live = () => sp.GetRequiredService<LiveSessions>().SessionIds });
 builder.Services.AddSingleton<Digest>();
+builder.Services.AddSingleton<LocalLlm>();
+builder.Services.AddSingleton<ILlm>(sp => sp.GetRequiredService<LocalLlm>());
+builder.Services.AddSingleton<Summaries>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<Summaries>());
+builder.Services.AddSingleton<Insights>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<Insights>());
 builder.Services.AddSingleton<Markdown>();
 builder.Services.AddSingleton<Herdr>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<Herdr>());
@@ -93,7 +101,8 @@ app.Use(async (ctx, next) =>
 app.UseDefaultFiles();
 app.UseStaticFiles();
 
-app.MapGet("/api/status", (Archiver archiver, Indexer indexer, Herdr herdr, IConfiguration config) => Status.Build(paths, db, archiver, indexer, herdr, config));
+app.MapGet("/api/status", (Archiver archiver, Indexer indexer, Herdr herdr, LocalLlm llm, IConfiguration config) =>
+    Status.Build(paths, db, archiver, indexer, herdr, llm, config));
 
 Api.Map(app);
 app.MapMcp("/mcp");

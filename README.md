@@ -28,7 +28,7 @@ This starts the service at login, keeps it running (log in `data/service.log`), 
 
 The dashboard is at https://localhost:5175. If your browser warns about the certificate, trust the .NET development certificate once with `dotnet dev-certs https --trust`. The HTTP API and the MCP server are on http://localhost:5176.
 
-Settings live in `src/ClaudeArchive/appsettings.json`. Override any of them with environment variables, for example `Archive__ClaudeRoot`. The Claude folder defaults to `$CLAUDE_CONFIG_DIR`, else `~/.claude`.
+Settings live in `src/ClaudeArchive/appsettings.json`. Put this machine's own values (model paths, a local server's URL) in `src/ClaudeArchive/appsettings.Local.json`, which git ignores. Environment variables override both, for example `Archive__ClaudeRoot`. The Claude folder defaults to `$CLAUDE_CONFIG_DIR`, else `~/.claude`.
 
 Linux works for development and CI. There is no systemd unit yet.
 
@@ -45,9 +45,10 @@ Open https://localhost:5175 (or http://localhost:5176, which needs no certificat
 
 - **Recent** (the landing page): every session's latest turns in one stream, newest first. A turn is a prompt you typed and Claude's final text reply, with the tool calls in between folded into a count. New turns arrive live over server-sent events; when you have scrolled down, a "N new" pill waits instead of moving the page. Filter by project, period (today, 24 h, 7 d), live sessions, or text, and switch to **latest per session** for a one-card-per-session overview of what every session is doing. A turn is *no reply yet* while Claude is still working and *interrupted* when the next prompt came before a reply. Subagents are hidden unless you ask for them.
 - **Digest**: what changed since you last looked. **Sessions awaiting a reply** (an `AskUserQuestion` Claude asked that nobody answered, a task list left unfinished, a herdr pane reporting `blocked`), oldest first; **possible open loops** found since; **saved searches** with their new-match counts (save one from Search); **activity** per project; and transcripts Claude Code will delete within three days. The Digest is pull-only: the archive sends no notifications. Reading it moves nothing; **mark all seen** moves the marker (until then it covers the last 7 days).
+- **Insights**: the week in review, written by a local model from session summaries: themes, decisions across sessions and the most interesting findings, each linked to its sessions, plus every open loop grouped by project. Rebuilt daily or with **Refresh**. Without a model it says why, and the heuristic open loops still show.
 - **Find source** (in Search): paste text copied from a terminal or Slack to find the message it came from. Markdown markers, backticks, link targets, smart quotes, bullets and line wrapping are ignored: both sides are normalised, the paste is cut into a few distinctive eight-word windows, each is looked up in a trigram index, and messages are ranked by how many windows they contain. The original reply ranks above later prompts that quoted it.
 - **Search**: full-text search with filters (project, role, kind, dates, thinking, meta, subagents), highlighted matches, and deep links (`/?view=search&q=...`).
-- **Sessions**: projects, their sessions, and the transcript: rendered markdown, one collapsible line per tool call with its result, collapsed thinking, compaction boundaries, subagent runs nested under the call that started them, and a copy-ref and copy-text button on every message. Opening a ref (`/s/<session>/<uuid>`) in a browser lands on that message.
+- **Sessions**: projects, their sessions (with each one's one-line summary), and the transcript, headed by its local-AI summary (outcome, decisions, open loops, artifacts) and a **Summarise** button: rendered markdown, one collapsible line per tool call with its result, collapsed thinking, compaction boundaries, subagent runs nested under the call that started them, and a copy-ref and copy-text button on every message. Opening a ref (`/s/<session>/<uuid>`) in a browser lands on that message.
 - **Live**: every [herdr](https://herdr.dev) pane running Claude, with its workspace, tab, status (idle, working, blocked, done) and session, and a **Focus pane** button.
 - **Status**: scans, mirror size, sessions that exist only in the archive, the coverage floor, index lag, parse errors, unknown record types and Claude Code versions.
 
@@ -60,10 +61,23 @@ An open loop is something a session left unfinished. They are found from each se
 | `unanswered_question` | Claude called `AskUserQuestion` and no answer came back |
 | `todo` | the last task list (`TaskCreate`/`TaskUpdate`, or `TodoWrite`) still has incomplete items |
 | `interrupted` | a prompt with no reply, or a tool call with no result, and the session idle for 30 minutes and not open anywhere |
-| `question` | Claude's final reply ends with a question |
-| `offer` | Claude's final reply ends with an offer: "Want me to…", "Should I…", "Shall I…" |
+| `question` | Claude's final reply ends with a question (shown in Insights, not the Digest) |
+| `offer` | Claude's final reply ends with an offer: "Want me to…", "Should I…", "Shall I…" (shown in Insights, not the Digest) |
+
+The local model adds its own loops from each session's summary (`todo`, `follow_up`, `question`, `blocked`), catching things the heuristics can't, such as "agreed to revisit the retry policy after the load test". A loop you dismissed is not re-created when the summary is regenerated.
 
 A new prompt in the session resolves its earlier loops: it proves you replied, not that the work was done, so nothing is ever marked done. You can mark a loop **resolved** or **dismiss** it. Sessions that are noise raise none: headless runs (`claude -p` and the SDK, entrypoint `sdk-cli`), sessions in temporary folders, subagents, and sessions in which Claude never replied. Settings: `OpenLoops:ExcludeEntrypoints` (default `["sdk-cli"]`), `OpenLoops:ExcludeFolders` (folders to add to the temporary ones), `OpenLoops:IdleMinutes` (30).
+
+### Local AI (optional)
+
+Session summaries and Insights use a model on this machine, never a hosted API, and text is redacted before it reaches the model. Any OpenAI-compatible server works:
+
+- **A server you already run** (`Llm:Url`, `Llm:Model`, `Llm:ApiKey`). It is used only after its `/v1/models` lists `Llm:Model`, because a port answering proves nothing about which model answers.
+- **Otherwise, the archive's own llama.cpp** (`Llm:ServerPath`, the `llama-server` binary, and `Llm:ModelPath`, a GGUF file). It starts on demand on `127.0.0.1:8093` (`Llm:Port`) with a random key for each start, and stops after 10 idle minutes (`Llm:IdleMinutes`). After a failed start it waits 10 minutes before trying again, and Status shows llama.cpp's error.
+
+Both URLs must be loopback (`127.0.0.1`, `::1` or `localhost`); any other is refused. Output is constrained by a JSON schema, with JSON mode and validation as the fallback for servers that ignore it.
+
+A session is summarised once it has been idle for 30 minutes (`Summaries:IdleMinutes`) and has changed since its last summary. The cache key is the last message summarised, so an unchanged session is never summarised twice. The model sees prompts, Claude's text and one line per tool call; never tool results or thinking. Claude Code's compaction summary stands in for the turns it covers, and an input over budget (about 60 % of the model's context) keeps the opening and the tail. Headless runs and temporary folders are skipped, as for open loops; **Summarise** in a session's header does any session on demand. Artifacts (files edited, PR links, ticket keys) are read from the transcript, and the model may only add to them.
 
 ### herdr (optional)
 
@@ -105,12 +119,14 @@ mkdir -p ~/.claude/skills && cp -R skills/claude-archive ~/.claude/skills/
 | `read_message` | One message by ref, with the records around it |
 | `search_prompts` | The prompts you typed, from `history.jsonl` |
 | `find_source` | Paste in, ranked `{session, message ref, confidence}` out |
+| `get_session_summary` | A session's local-AI summary: outcome, decisions, open loops, artifacts, and whether it is stale. Never runs the model |
+| `get_insights` | Themes, decisions and most-interesting items from the last week, each with session refs, and an open-loop count |
 | `get_digest` | What changed since the last-seen marker (or a time you give): sessions awaiting a reply, open loops, saved searches with new matches, activity per project, transcripts about to be cleaned up. Read-only |
 | `list_open_loops` | Possible open loops, strongest signal first, by status, project or kind |
 | `locate_session` | Is a session open in herdr (workspace, tab, pane, status), running elsewhere, or closed (with the resume command)? Never launches anything |
 | `recent_activity` | The newest turns across all sessions, or each session's latest: "what have my sessions been doing?" |
 
-The rest of the planned tools arrive with the local-AI features they serve: `get_session_summary` and `get_insights`.
+
 
 Refs in tool output use `Archive:BaseUrl` (`http://localhost:5176`), so agents can fetch them with curl without trusting the dashboard's development certificate.
 
@@ -196,6 +212,10 @@ dotnet run --project src/ClaudeArchive -- purge --older-than <days>
 | `POST /api/loops/{id}` | `{"status": "resolved"}`, `"dismissed"` or `"open"` |
 | `GET`, `POST /api/saved-searches` | List saved searches with new-match counts; save one (`{"q", "name", "project", "kind"}`) |
 | `DELETE /api/saved-searches/{id}`, `POST /api/saved-searches/{id}/seen` | Delete one; mark one seen |
+| `GET /api/summary/{id}` | A session's summary (404 when there is none, with the model's state) |
+| `POST /api/summary/{id}` | Summarise a session now (422 with the reason when no model is available) |
+| `GET /api/insights` | Themes, decisions, most interesting, every open loop, and the model's state |
+| `POST /api/insights/refresh` | Rebuild Insights in the background (202) |
 | `GET /api/live` | Claude panes in herdr and their sessions |
 | `POST /api/session/{id}/focus` | Focus the session's herdr pane |
 | `POST /api/session/{id}/open` | Open in herdr (see above), or restore and return the resume command without herdr |

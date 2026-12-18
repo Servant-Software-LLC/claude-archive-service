@@ -35,7 +35,7 @@ public class McpTests : IClassFixture<AppFactory>
     {
         await using var c = await Client();
         var tools = await c.ListToolsAsync();
-        Assert.Superset(new HashSet<string> { "get_status", "search_messages", "list_sessions", "list_projects", "read_session", "read_message", "search_prompts", "recent_activity", "find_source", "locate_session", "get_digest", "list_open_loops" },
+        Assert.Superset(new HashSet<string> { "get_status", "search_messages", "list_sessions", "list_projects", "read_session", "read_message", "search_prompts", "recent_activity", "find_source", "locate_session", "get_digest", "list_open_loops", "get_session_summary", "get_insights" },
             tools.Select(t => t.Name).ToHashSet());
         var search = tools.Single(t => t.Name == "search_messages");
         Assert.Contains("FTS5", search.Description);
@@ -111,6 +111,17 @@ public class McpTests : IClassFixture<AppFactory>
         Assert.Contains("possible offer: Want me to add a cron job?", loops);
         Assert.Contains(Fixtures.OfferSession + "/a-offer", loops);
         Assert.Contains("ref: http://localhost", loops);
+    }
+
+    [Fact]
+    public async Task Without_a_model_summary_and_insights_say_so()
+    {
+        await using var c = await Client();
+        Assert.Contains($"No summary of {Fixtures.Session} yet", await Call(c, "get_session_summary", new() { ["session"] = Fixtures.Session }));
+        Assert.Contains("No session", await Call(c, "get_session_summary", new() { ["session"] = "not-a-session" }));
+        var insights = await Call(c, "get_insights");
+        Assert.Contains("No insights yet", insights);
+        Assert.Contains("possible open loops", insights);
     }
 
     [Fact]

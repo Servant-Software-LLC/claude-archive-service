@@ -26,7 +26,7 @@ sealed class Digest(Db db, Herdr herdr, OpenLoops loops, IConfiguration cfg)
         {
             since = from,
             awaiting = Awaiting(baseUrl),
-            open_loops = Loops(baseUrl, status: "open", createdSince: from),
+            open_loops = DigestLoops(baseUrl, from),
             saved_searches = SavedSearches(baseUrl),
             activity = Activity(from),
             activity_hidden = Active(from).Hidden,
@@ -104,6 +104,11 @@ sealed class Digest(Db db, Herdr herdr, OpenLoops loops, IConfiguration cfg)
         return rows.OrderBy(r => Array.IndexOf(OpenLoops.Ranked, (string)r["kind"]!) is var i and >= 0 ? i : 99)
             .ThenByDescending(r => r["created"] as double?).ToList();
     }
+
+    /// <summary>The Digest's loops: everything but heuristic question and offer, which are weak leads shown only in Insights.</summary>
+    public List<Dictionary<string, object?>> DigestLoops(string baseUrl, double from) =>
+        Loops(baseUrl, "open", createdSince: from)
+            .Where(l => !(l["source"] as string == "heuristic" && l["kind"] as string is "question" or "offer")).ToList();
 
     public bool SetLoopStatus(long id, string status)
     {

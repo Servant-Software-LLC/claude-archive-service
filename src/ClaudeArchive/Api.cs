@@ -208,6 +208,43 @@ static class Api
             db.Exec("UPDATE saved_searches SET seen_until=$t WHERE id=$i", ("$t", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0), ("$i", id)) > 0
                 ? Results.NoContent() : Results.NotFound());
 
+        // ---- Local AI: summaries and insights ----
+
+        app.MapGet("/api/summary/{id}", (string id, Summaries summaries, LocalLlm llm) =>
+        {
+            if (!ValidSessionId(id)) return Results.BadRequest("Not a session id");
+            if (summaries.Get(id) is not { } row) return Results.NotFound(new { error = "No summary yet.", llm = llm.State });
+            return Results.Ok(new
+            {
+                summary = JsonDocument.Parse((string)row["json"]!).RootElement, through_uuid = row["through_uuid"], model = row["model"],
+                created = row["created"], stale = summaries.Stale(id, (string)row["through_uuid"]!),
+            });
+        });
+        app.MapPost("/api/summary/{id}", async (string id, Summaries summaries, CancellationToken ct) =>
+        {
+            if (!ValidSessionId(id)) return Results.BadRequest("Not a session id");
+            var (summary, error) = await summaries.Summarise(id, ct);
+            return error is null ? Results.Ok(new { summary }) : Results.UnprocessableEntity(new { error });
+        });
+
+        app.MapGet("/api/insights", (HttpRequest req, Insights insights, Digest digest, LocalLlm llm) =>
+        {
+            var stored = insights.Read(BaseUrl(req));
+            return new
+            {
+                themes = stored.Items.GetValueOrDefault("themes"), decisions = stored.Items.GetValueOrDefault("decisions"),
+                interesting = stored.Items.GetValueOrDefault("interesting"), created = stored.Created, model = stored.Model,
+                refreshing = insights.Refreshing, error = insights.LastError, llm = llm.State,
+                open_loops = digest.Loops(BaseUrl(req), "open", limit: 500),
+            };
+        });
+        app.MapPost("/api/insights/refresh", (Insights insights) =>
+        {
+            if (insights.Refreshing) return Results.Conflict(new { error = "Already refreshing." });
+            _ = Task.Run(() => insights.Refresh());
+            return Results.Accepted("/api/insights");
+        });
+
         // ---- Recent feed ----
 
         RecentFilter Recent(string? q, string? project, string? since, string? before, bool? live_only, bool? subagents, string? group,

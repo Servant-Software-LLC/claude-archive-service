@@ -91,6 +91,14 @@ static class Schema
           UNIQUE(session_id, source, kind, ref_uuid));
         CREATE INDEX IF NOT EXISTS ix_open_loops_status ON open_loops(status, created);
 
+        -- Local-AI session summaries, cached on the last message summarised.
+        CREATE TABLE IF NOT EXISTS session_summaries(
+          session_id TEXT PRIMARY KEY, through_uuid TEXT NOT NULL, json TEXT NOT NULL, one_line TEXT,
+          model TEXT, created REAL NOT NULL);
+
+        -- Insights over the last week's summaries: 'themes' | 'decisions' | 'interesting'.
+        CREATE TABLE IF NOT EXISTS insights(kind TEXT PRIMARY KEY, json TEXT NOT NULL, created REAL NOT NULL, model TEXT);
+
         -- The Digest's saved searches. seen_until moves on "mark seen".
         CREATE TABLE IF NOT EXISTS saved_searches(
           id INTEGER PRIMARY KEY, name TEXT NOT NULL, q TEXT NOT NULL, project TEXT, kind TEXT,

@@ -45,6 +45,10 @@ main { flex: 1; display: flex; min-width: 0; }
 .more { font-size: 12px; }
 .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); z-index: 6; background: var(--text); color: var(--bg); border-radius: 8px; padding: 8px 14px; max-width: 70vw; box-shadow: 0 2px 10px #0004; }
 .toast code { background: none; color: inherit; }
+.summary { margin-top: 10px; padding: 8px 12px; border-left: 3px solid var(--accent); background: var(--soft); border-radius: 0 8px 8px 0; }
+.summary ul { margin: 4px 0; padding-left: 1.3em; } .summary .meta { margin-top: 4px; }
+.banner { background: var(--soft); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; margin-bottom: 12px; }
+.sess .row .sum { color: var(--muted); font-size: 12px; margin-top: 2px; }
 .pill { position: fixed; top: 58px; left: 50%; transform: translateX(-50%); z-index: 5; background: var(--accent); color: #fff; border: 0; border-radius: 16px; padding: 5px 14px; box-shadow: 0 2px 8px #0003; }
 .md p { margin: 0.35em 0; } .md pre { background: var(--code); padding: 8px 10px; border-radius: 6px; overflow: auto; font-size: 12.5px; }
 .md code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; background: var(--code); padding: 1px 4px; border-radius: 4px; }
@@ -92,6 +96,7 @@ kbd { font-family: ui-monospace, monospace; font-size: 11px; border: 1px solid v
   <div class="brand"><img src="/favicon.svg" alt=""> Claude Archive</div>
   <a href="/" data-view="recent">Recent</a>
   <a href="/?view=digest" data-view="digest">Digest</a>
+  <a href="/?view=insights" data-view="insights">Insights</a>
   <a href="/?view=search" data-view="search">Search</a>
   <a href="/?view=sessions" data-view="sessions">Sessions</a>
   <a href="/?view=live" data-view="live">Live</a>
@@ -208,7 +213,7 @@ function route() {
   const m = path.match(/^\/s\/([^/]+)(?:\/([^/]+))?/);
   if (m) view = "sessions";
   for (const a of document.querySelectorAll("nav a")) a.classList.toggle("cur", a.dataset.view === view);
-  ({ recent: Recent, digest: Digest, search: Search, sessions: Sessions, live: Live, status: Status }[view] || Recent)(p, m);
+  ({ recent: Recent, digest: Digest, insights: InsightsView, search: Search, sessions: Sessions, live: Live, status: Status }[view] || Recent)(p, m);
 }
 
 // ---------------------------------------------------------------- Recent
@@ -396,6 +401,7 @@ async function Sessions(p, m) {
   $("#fq").onkeydown = e => { if (e.key === "Enter") go("/?" + qs({ view: "sessions", project, q: e.target.value }), true); };
   const rows = await api("/api/sessions?" + qs({ project, q, limit: 300 }));
   $("#sl").innerHTML = rows.map(s => `<div class="row" data-id="${esc(s.id)}"><div class="t">${esc(s.title)}</div>
+      ${s.summary ? `<div class="sum">${esc(s.summary)}</div>` : ""}
       <div class="meta"><span>${when(s.ended_at)}</span><b>${esc(s.project)}</b><span>${s.prompt_count} prompts</span>
       ${s.source_deleted_at ? `<span class="badge">only in archive</span>` : ""}</div></div>`).join("") || `<div class="empty">No sessions.</div>`;
   for (const r of main.querySelectorAll(".sess .row")) r.onclick = () => go(`/s/${r.dataset.id}`);
@@ -419,9 +425,11 @@ async function openSession(pane, id, target, offset) {
     <div class="meta" style="margin-top:4px"><span>${s.prompt_count} prompts · ${num(s.message_count)} records</span>
       <span>tokens: ${num(s.input_tokens)} in · ${num(s.output_tokens)} out · ${num(s.cache_read_tokens)} cache read · ${num(s.cache_write_tokens)} cache write</span>
       ${prs.map(u => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(u.replace(/^https:\/\/github.com\//, ""))}</a>`).join(" ")}
-      <button id="cref">copy ref</button> <a href="/raw/${esc(id)}" download>download raw</a> <code style="font-size:11px">${esc(id)}</code></div></div>
+      <button id="cref">copy ref</button> <a href="/raw/${esc(id)}" download>download raw</a> <code style="font-size:11px">${esc(id)}</code></div>
+    ${s.kind === "main" ? `<div class="summary" id="sum"><span class="meta">Loading summary…</span></div>` : ""}</div>
     <div class="msgs" id="ms"></div>`;
   $("#cref").onclick = e => copy(refUrl(id), e.target);
+  if (s.kind === "main") showSummary($("#sum"), id);
   const ms = $("#ms");
   if (data.offset > 0) ms.insertAdjacentHTML("beforeend", `<button id="earlier">Load earlier records (${data.offset} before)</button>`);
   ms.insertAdjacentHTML("beforeend", renderMessages(data.messages, s.subagents || [], id, target));
@@ -431,6 +439,30 @@ async function openSession(pane, id, target, offset) {
   $("#earlier", ms)?.addEventListener("click", () => openSession(pane, id, null, Math.max(0, data.offset - 1500)));
   $("#later", ms)?.addEventListener("click", () => openSession(pane, id, null, data.offset + data.messages.length));
   if (target) { const t = ms.querySelector(".target"); if (t) t.scrollIntoView({ block: "center" }); }
+}
+async function showSummary(box, id) {
+  const r = await fetch(`/api/summary/${encodeURIComponent(id)}`), d = await r.json().catch(() => ({}));
+  const button = label => `<button id="summarise">${label}</button>`;
+  if (!r.ok) {
+    box.innerHTML = `<span class="meta">No summary yet${d.llm?.error ? `: ${esc(d.llm.error)}` : d.llm?.enabled === false ? " (local AI is off)" : "."}</span> ${d.llm?.enabled === false ? "" : button("Summarise")}`;
+  } else {
+    const j = d.summary, list = (t, xs) => xs?.length ? `<div><b>${t}</b><ul>${xs.map(x => `<li>${esc(x)}</li>`).join("")}</ul></div>` : "";
+    const a = j.artifacts || {};
+    box.innerHTML = `<div><b>${esc(j.title)}</b> <span class="badge ${j.outcome === "done" ? "live" : j.outcome === "abandoned" ? "warn" : ""}">${esc(j.outcome)}</span>
+        ${d.stale ? `<span class="badge">newer messages since</span>` : ""}</div>
+      <div style="margin-top:4px">${esc(j.summary)}</div>
+      ${(() => { const loops = (j.open_loops || []).map(o => `${o.kind.replace("_", "-")}: ${o.text}`), arts = ["prs", "tickets", "files"].flatMap(k => (a[k] || []).slice(0, 12));
+        const parts = [[j.decisions?.length, "decision"], [loops.length, "open loop"], [arts.length, "artifact"]].filter(([n]) => n).map(([n, w]) => plural(n, w));
+        return parts.length ? `<details style="margin-top:4px"><summary class="meta">${parts.join(" · ")}</summary>${list("Decisions", j.decisions)}${list("Open loops", loops)}${list("Artifacts", arts)}</details>` : ""; })()}
+      <div class="meta">Summarised by ${esc(d.model || "a local model")} ${when(d.created)} ${button(d.stale ? "Summarise again" : "Regenerate")}</div>`;
+  }
+  const b = $("#summarise", box);
+  if (b) b.onclick = async () => {
+    b.disabled = true; b.textContent = "Summarising… (a local model can take a minute)";
+    const res = await fetch(`/api/summary/${encodeURIComponent(id)}`, { method: "POST" });
+    if (!res.ok) { const e = await res.json().catch(() => ({})); toast(esc(e.error || res.statusText)); }
+    showSummary(box, id);
+  };
 }
 function renderMessages(rows, subagents, sid, target) {
   const results = new Map(rows.filter(r => r.kind === "tool_result" && r.tool_use_id).map(r => [r.tool_use_id, r]));
@@ -519,7 +551,9 @@ async function Digest(p) {
   }
   $("#dsince").onchange = e => go("/?" + qs({ view: "digest", since: e.target.value }), true);
   $("#seen").onclick = async () => { await fetch("/api/digest/seen", { method: "POST" }); route(); };
-  main.onclick = async e => {
+  main.onclick = loopClick;
+}
+async function loopClick(e) {
     const b = e.target.closest("button[data-loop],button[data-sseen],button[data-sdel]"); if (!b) return;
     e.stopPropagation();
     if (b.dataset.loop) {
@@ -527,7 +561,37 @@ async function Digest(p) {
       b.closest(".card").remove();
     } else if (b.dataset.sseen) { await fetch(`/api/saved-searches/${b.dataset.sseen}/seen`, { method: "POST" }); route(); }
     else if (b.dataset.sdel) { await fetch(`/api/saved-searches/${b.dataset.sdel}`, { method: "DELETE" }); route(); }
+}
+
+// ---------------------------------------------------------------- Insights
+async function InsightsView() {
+  const d = await api("/api/insights");
+  const items = (xs, empty) => xs?.length ? xs.map(i => `<div class="card"><div><b>${esc(i.title)}</b></div><div style="margin-top:4px">${esc(i.summary)}</div>
+      <div class="meta" style="margin-top:4px">${i.refs.map(r => `<a href="/s/${esc(r.sessionId)}">${esc(r.title || r.sessionId)}</a>`).join(" · ")}</div></div>`).join("")
+    : `<div class="empty" style="padding:6px 0">${empty}</div>`;
+  const byProject = {};
+  for (const l of d.open_loops) (byProject[l.project || "(no project)"] ??= []).push(l);
+  const why = d.error || d.llm?.error;
+  main.innerHTML = `<div class="view"><div class="bar"><b>Insights</b>
+      <span class="meta">${d.created ? `built ${when(d.created)} by ${esc(d.model || "a local model")} from the last 7 days of session summaries` : "not built yet"}</span>
+      <button id="refresh" ${d.refreshing ? "disabled" : ""}>${d.refreshing ? "Refreshing…" : "Refresh"}</button></div>
+    <div class="list">
+    ${!d.llm?.enabled ? `<div class="banner">Local AI is off (<code>Llm:Enabled</code>), so there are no summaries or insights. Open loops below still come from heuristics.</div>`
+      : why ? `<div class="banner">No local model right now: ${esc(why)} Open loops below still come from heuristics.</div>` : ""}
+    <h3>Themes</h3>${items(d.themes, "None yet.")}
+    <h3>Decisions</h3>${items(d.decisions, "None yet.")}
+    <h3>Most interesting</h3>${items(d.interesting, "None yet.")}
+    <h3>Open loops (${d.open_loops.length})</h3>
+    <p class="meta">Leads, not facts. Heuristic ones come from how a session ended; AI ones from its summary.</p>
+    ${Object.entries(byProject).map(([p, ls]) => `<h3 style="font-size:13px">${esc(p)}</h3>` + ls.map(l => loopCard(l)).join("")).join("") || `<div class="empty">None.</div>`}
+    </div></div>`;
+  $("#refresh").onclick = async () => {
+    const r = await fetch("/api/insights/refresh", { method: "POST" });
+    toast(r.ok ? "Refreshing. This page updates when it is done." : "Already refreshing.");
+    $("#refresh").disabled = true; $("#refresh").textContent = "Refreshing…";
+    const poll = setInterval(async () => { const x = await api("/api/insights"); if (!x.refreshing) { clearInterval(poll); if (location.search.includes("insights")) route(); } }, 3000);
   };
+  main.onclick = loopClick;
 }
 
 // ---------------------------------------------------------------- Live
@@ -555,6 +619,8 @@ async function Status() {
       <tr><td>Files tracked</td><td>${num(s.files_tracked)} · mirror ${mb(last.mirror_bytes)}</td></tr>
       <tr><td>Sessions archived</td><td>${num(s.sessions_archived)} · <b>${num(s.sessions_only_in_archive)}</b> only in the archive (Claude Code deleted the source)</td></tr>
       <tr><td>Coverage floor</td><td>${s.coverage_floor ? when(Date.parse(s.coverage_floor) / 1000) : "none yet"} (Claude Code keeps ${s.cleanup_period_days} days)</td></tr>
+      <tr><td>Local AI</td><td>${!s.llm.enabled ? "off" : s.llm.model ? `${esc(s.llm.model)} (${s.llm.source === "own" ? esc(s.llm.own_server || "own llama.cpp") : "configured server"})`
+        : s.llm.error ? esc(s.llm.error) : `not checked yet (${esc(s.llm.configured)})`} · ${num(s.summaries)} session summaries</td></tr>
       <tr><td>herdr</td><td>${s.herdr.enabled ? `${s.herdr.live_panes} Claude panes · polled ${when(s.herdr.last_poll ? Date.parse(s.herdr.last_poll) / 1000 : null)}${s.herdr.error ? ` · ${esc(s.herdr.error)}` : ""}` : "not available"}</td></tr>
       <tr><td>Raw mirror contract</td><td>version ${s.contract_version}</td></tr>
     </table>

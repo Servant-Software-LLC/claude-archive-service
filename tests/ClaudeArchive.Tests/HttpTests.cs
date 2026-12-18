@@ -271,4 +271,23 @@ public class HttpTests : IClassFixture<AppFactory>
         Assert.Equal(HttpStatusCode.NoContent, (await c.PostAsync("/api/digest/seen", null)).StatusCode);
         Assert.Equal(HttpStatusCode.NoContent, (await c.DeleteAsync($"/api/saved-searches/{id}")).StatusCode);
     }
+
+    [Fact]
+    public async Task Summary_and_insights_endpoints_work_without_a_model()
+    {
+        var c = await Indexed();
+        var missing = await c.GetAsync($"/api/summary/{Fixtures.Session}");
+        Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+        Assert.False((await missing.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("llm").GetProperty("enabled").GetBoolean());
+        var made = await c.PostAsync($"/api/summary/{Fixtures.Session}", null);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, made.StatusCode);
+        Assert.Contains("off", (await made.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString());
+        var insights = await c.GetFromJsonAsync<JsonElement>("/api/insights");
+        Assert.Equal(JsonValueKind.Null, insights.GetProperty("themes").ValueKind);
+        Assert.Equal(JsonValueKind.Array, insights.GetProperty("open_loops").ValueKind);
+        var status = await c.GetFromJsonAsync<JsonElement>("/api/status");
+        Assert.False(status.GetProperty("llm").GetProperty("enabled").GetBoolean());
+    }
+
+
 }

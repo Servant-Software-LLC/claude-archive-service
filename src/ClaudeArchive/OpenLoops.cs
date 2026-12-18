@@ -107,7 +107,7 @@ sealed partial class OpenLoops(Db db, ArchivePaths paths, IConfiguration cfg)
                            COALESCE((SELECT MAX(ts) FROM messages WHERE session_id = $s AND uuid = $r), $prompt_ts, $now), $now, $n)
                     ON CONFLICT(session_id, source, kind, ref_uuid) DO UPDATE SET text = excluded.text
                     """, ("$s", sessionId), ("$k", f.Kind), ("$t", f.Text), ("$r", f.RefUuid), ("$turn", turnUuid), ("$now", now),
-                    ("$prompt_ts", turn["prompt_ts"]), ("$n", FindSource.Normalize(f.Text)));
+                    ("$prompt_ts", turn["prompt_ts"]), ("$n", Key(f.Text)));
         });
     }
 
@@ -195,6 +195,9 @@ sealed partial class OpenLoops(Db db, ArchivePaths paths, IConfiguration cfg)
         return null;
     }
 
+    /// <summary>A loop's identity across rewordings of case and punctuation: lowercase words and digits only.</summary>
+    public static string Key(string text) => NonWord().Replace(text.ToLowerInvariant(), " ").Trim();
+
     static string Strip(string s, string prefix) => s.StartsWith(prefix, StringComparison.Ordinal) ? s[prefix.Length..] : s;
     static string Trim(string s, int max) { s = s.ReplaceLineEndings(" "); return s.Length > max ? s[..max] + "…" : s; }
 
@@ -210,6 +213,9 @@ sealed partial class OpenLoops(Db db, ArchivePaths paths, IConfiguration cfg)
 
     [GeneratedRegex(@"(?i)^(what|which|should|do|does|did|would|could|can|is|are|was|were|how|where|when|who|why|any|shall)\b")]
     private static partial Regex Interrogative();
+
+    [GeneratedRegex(@"[^\p{L}\p{N}]+")]
+    private static partial Regex NonWord();
 
     [GeneratedRegex(@"#(\d+)")]
     private static partial Regex TaskNumber();

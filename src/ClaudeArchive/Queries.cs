@@ -30,7 +30,8 @@ sealed partial class Db
     const string HitCols = """
         m.rowid AS id, m.session_id, m.uuid, m.block, m.ts, m.role, m.kind, m.tool_name, m.is_meta,
         s.title, s.kind AS session_kind, s.parent_session_id, s.git_branch, s.cwd, s.source_deleted_at,
-        p.display_name AS project, p.encoded_dir
+        p.display_name AS project, p.encoded_dir,
+        (SELECT one_line FROM session_summaries WHERE session_id = s.id) AS summary
         """;
 
     /// <summary>FTS5 search, with stray punctuation (C#, a.b, foo-) searched literally instead of failing.</summary>
@@ -108,7 +109,8 @@ sealed partial class Db
         s.id, s.kind, s.title, s.parent_session_id, s.agent_type, s.first_prompt, s.last_prompt, s.cwd, s.git_branch,
         s.cc_version, s.entrypoint, s.models, s.prs, s.started_at, s.ended_at, s.message_count, s.prompt_count,
         s.input_tokens, s.output_tokens, s.cache_read_tokens, s.cache_write_tokens, s.source_deleted_at, s.updated_at, s.parent_tool_use_id,
-        p.display_name AS project, p.encoded_dir
+        p.display_name AS project, p.encoded_dir,
+        (SELECT one_line FROM session_summaries WHERE session_id = s.id) AS summary
         """;
 
     public List<Dictionary<string, object?>> Sessions(string? project = null, double? from = null, double? to = null, string? q = null,
@@ -194,6 +196,8 @@ sealed partial class Db
                      "DELETE FROM messages WHERE session_id = $s OR session_id IN (SELECT id FROM sessions WHERE parent_session_id = $s)",
                      "DELETE FROM turns WHERE session_id = $s OR session_id IN (SELECT id FROM sessions WHERE parent_session_id = $s)",
                      "DELETE FROM ingested WHERE session_id = $s OR session_id IN (SELECT id FROM sessions WHERE parent_session_id = $s)",
+                     "DELETE FROM session_summaries WHERE session_id = $s",
+                     "DELETE FROM open_loops WHERE session_id = $s",
                      "DELETE FROM sessions WHERE id = $s OR parent_session_id = $s",
                  })
         {
@@ -201,4 +205,6 @@ sealed partial class Db
             cmd.ExecuteNonQuery();
         }
     });
+
+
 }

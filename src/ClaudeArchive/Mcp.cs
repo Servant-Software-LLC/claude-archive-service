@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Text;
+using System.Text.Json.Nodes;
 using ModelContextProtocol.Server;
 
 namespace ClaudeArchive;
@@ -210,7 +211,7 @@ static class ArchiveTools
         var sb = new StringBuilder($"Since {At(from)}\n\n## Sessions awaiting a reply\n");
         AppendLoops(sb, digest.Awaiting(baseUrl));
         sb.Append("\n## Possible open loops found since then\n");
-        AppendLoops(sb, digest.Loops(baseUrl, "open", createdSince: from));
+        AppendLoops(sb, digest.DigestLoops(baseUrl, from));
         sb.Append("\n## Saved searches\n");
         var saved = digest.SavedSearches(baseUrl);
         foreach (var s in saved) sb.AppendLine($"{s["name"]} ({s["q"]}): {s["new_matches"]} new");
@@ -250,6 +251,64 @@ static class ArchiveTools
             sb.AppendLine($"  ref: {l["ref"]}");
         }
         if (rows.Count == 0) sb.AppendLine("None.");
+    }
+
+    // ---------------------------------------------------------------- local AI
+
+    [McpServerTool(Name = "get_session_summary", ReadOnly = true), Description(
+        "A session's summary written by a local model: title, one line, 2-4 sentences, outcome (done, in_progress, abandoned, " +
+        "unclear), decisions, open loops and artifacts (repos, files, PRs, tickets). Summaries are made once a session has " +
+        "been idle 30 minutes; 'stale' means messages arrived after it was written. Read-only: it never runs the model. " + RefFormat)]
+    public static string GetSessionSummary(Db db, Summaries summaries, LocalLlm llm, IConfiguration cfg,
+        [Description("Session id, or a ref like http://localhost:5176/s/<session>.")] string session)
+    {
+        if (ParseRef(session).Session is not { } id || db.Session(id) is not { } s) return $"No session {session}.";
+        var link = Markdown.Ref(BaseUrl(cfg), id);
+        if (summaries.Get(id) is not { } row)
+            return $"No summary of {id} yet." + (llm.LastError is { } e ? $" Local model: {e}" : "") + $"\nref: {link}";
+        var j = JsonNode.Parse((string)row["json"]!)!;
+        var sb = new StringBuilder($"# {j["title"]}\n{s["project"]} · {At(s["started_at"])} to {At(s["ended_at"])} · outcome: {j["outcome"]}");
+        if (summaries.Stale(id, (string)row["through_uuid"]!)) sb.Append(" · stale (newer messages since)");
+        sb.Append($"\n\n{j["summary"]}\n");
+        void List(string title, IEnumerable<string> items)
+        {
+            var l = items.ToList();
+            if (l.Count == 0) return;
+            sb.Append($"\n{title}:\n");
+            foreach (var i in l) sb.AppendLine($"- {i}");
+        }
+        List("Decisions", (j["decisions"] as JsonArray ?? []).Select(d => d!.ToString()));
+        List("Open loops", (j["open_loops"] as JsonArray ?? []).Select(o => $"{o?["kind"]}: {o?["text"]}"));
+        var a = j["artifacts"];
+        List("Artifacts", new[] { "repos", "files", "prs", "tickets" }.SelectMany(k => (a?[k] as JsonArray ?? []).Select(v => $"{k}: {v}")));
+        sb.Append($"\nSummarised by {row["model"]} at {At(row["created"])}.\nref: {link}\n");
+        return sb.ToString();
+    }
+
+    [McpServerTool(Name = "get_insights", ReadOnly = true), Description(
+        "The week in review, written by a local model from session summaries: themes, decisions across sessions (newest " +
+        "first) and the most interesting findings, each with the sessions it came from. Rebuilt daily. Also counts open " +
+        "loops; list them with list_open_loops. Read-only. " + RefFormat)]
+    public static string GetInsights(Insights insights, Digest digest, LocalLlm llm, IConfiguration cfg)
+    {
+        var data = insights.Read(BaseUrl(cfg));
+        var sb = new StringBuilder();
+        if (data.Items.Count == 0)
+            sb.AppendLine("No insights yet." + ((insights.LastError ?? llm.LastError) is { } e ? $" {e}" : ""));
+        else sb.AppendLine($"Built {At(data.Created)} by {data.Model}.");
+        foreach (var (kind, title) in new[] { ("themes", "Themes"), ("decisions", "Decisions"), ("interesting", "Most interesting") })
+        {
+            if (!data.Items.TryGetValue(kind, out var items) || items.Count == 0) continue;
+            sb.Append($"\n## {title}\n");
+            foreach (var item in items)
+            {
+                sb.AppendLine($"- {item.Title}: {item.Summary}");
+                foreach (var r in item.Refs) sb.AppendLine($"  ref: {r.Ref}");
+            }
+        }
+        var open = digest.Loops(BaseUrl(cfg), "open", limit: 1000);
+        sb.Append($"\n{open.Count} possible open loops ({string.Join(", ", open.GroupBy(l => (string)l["kind"]!).Select(g => $"{g.Count()} {g.Key}"))}).\n");
+        return sb.ToString();
     }
 
     // ---------------------------------------------------------------- locate
@@ -306,6 +365,7 @@ static class ArchiveTools
                         + (s["kind"] as string == "subagent" ? $" (subagent of {s["parent_session_id"]})" : "");
             sb.AppendLine($"{At(s["started_at"])} to {At(s["ended_at"])} [{s["project"]}{(s["git_branch"] is string b ? $" @{b}" : "")}] " +
                           $"{Clean(s["title"], 120)} ({s["prompt_count"]} prompts){flags}");
+            if (s["summary"] is string summary) sb.AppendLine($"  summary: {Clean(summary, 300)}");
             sb.AppendLine($"  ref: {Markdown.Ref(BaseUrl(cfg), id)}");
         }
         if (rows.Count == 0) sb.AppendLine("No sessions. " + FloorNote(db));
