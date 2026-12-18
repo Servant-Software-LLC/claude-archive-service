@@ -206,5 +206,36 @@ sealed partial class Db
         }
     });
 
-
+    /// <summary>
+    /// Sessions and tokens per day (local time, by the day a session started), per project and per model. Subagents are
+    /// counted: their tokens are real usage.
+    /// </summary>
+    public object Stats(int days)
+    {
+        var since = DateTimeOffset.UtcNow.AddDays(-days).ToUnixTimeSeconds();
+        const string Tokens = "SUM(s.input_tokens) AS input, SUM(s.output_tokens) AS output, SUM(s.cache_read_tokens) AS cache_read, SUM(s.cache_write_tokens) AS cache_write";
+        return new
+        {
+            days,
+            per_day = Query($"""
+                SELECT date(s.started_at, 'unixepoch', 'localtime') AS day,
+                       SUM(s.kind = 'main') AS sessions, SUM(s.kind = 'subagent') AS subagents, {Tokens}
+                FROM sessions s WHERE s.started_at >= $since GROUP BY day ORDER BY day
+                """, ("$since", since)),
+            per_project = Query($"""
+                SELECT p.display_name AS project, p.encoded_dir, SUM(s.kind = 'main') AS sessions, SUM(s.kind = 'subagent') AS subagents,
+                       {Tokens}, MAX(s.ended_at) AS last_activity
+                FROM sessions s JOIN projects p ON p.id = s.project_id WHERE s.started_at >= $since
+                GROUP BY p.id ORDER BY COALESCE(input, 0) + COALESCE(output, 0) + COALESCE(cache_write, 0) DESC
+                """, ("$since", since)),
+            // A session with two models counts once for each; tokens are not split between them.
+            per_model = Query("""
+                SELECT m.value AS model, SUM(s.kind = 'main') AS sessions, SUM(s.kind = 'subagent') AS subagents
+                FROM sessions s, json_each(COALESCE(s.models, '[]')) m WHERE s.started_at >= $since
+                GROUP BY m.value ORDER BY sessions + subagents DESC
+                """, ("$since", since)),
+            totals = Query($"SELECT SUM(s.kind = 'main') AS sessions, SUM(s.kind = 'subagent') AS subagents, {Tokens} FROM sessions s WHERE s.started_at >= $since",
+                ("$since", since)).Single(),
+        };
+    }
 }

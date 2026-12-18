@@ -49,6 +49,10 @@ main { flex: 1; display: flex; min-width: 0; }
 .summary ul { margin: 4px 0; padding-left: 1.3em; } .summary .meta { margin-top: 4px; }
 .banner { background: var(--soft); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; margin-bottom: 12px; }
 .sess .row .sum { color: var(--muted); font-size: 12px; margin-top: 2px; }
+.chart { width: 100%; max-width: 980px; display: block; } .chart .grid { stroke: var(--line); stroke-width: 1; }
+.chart text { fill: var(--muted); font-size: 11px; } .chart rect.bar { fill: var(--accent); } .chart g.hit:hover rect.bar { opacity: 0.75; }
+.chart rect.hitbox { fill: transparent; } .tip { position: fixed; z-index: 7; pointer-events: none; background: var(--text); color: var(--bg);
+  border-radius: 6px; padding: 5px 9px; font-size: 12px; white-space: nowrap; }
 .pill { position: fixed; top: 58px; left: 50%; transform: translateX(-50%); z-index: 5; background: var(--accent); color: #fff; border: 0; border-radius: 16px; padding: 5px 14px; box-shadow: 0 2px 8px #0003; }
 .md p { margin: 0.35em 0; } .md pre { background: var(--code); padding: 8px 10px; border-radius: 6px; overflow: auto; font-size: 12.5px; }
 .md code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; background: var(--code); padding: 1px 4px; border-radius: 4px; }
@@ -100,6 +104,7 @@ kbd { font-family: ui-monospace, monospace; font-size: 11px; border: 1px solid v
   <a href="/?view=search" data-view="search">Search</a>
   <a href="/?view=sessions" data-view="sessions">Sessions</a>
   <a href="/?view=live" data-view="live">Live</a>
+  <a href="/?view=stats" data-view="stats">Stats</a>
   <a href="/?view=status" data-view="status">Status</a>
   <div class="foot" id="foot"></div>
 </nav>
@@ -213,7 +218,7 @@ function route() {
   const m = path.match(/^\/s\/([^/]+)(?:\/([^/]+))?/);
   if (m) view = "sessions";
   for (const a of document.querySelectorAll("nav a")) a.classList.toggle("cur", a.dataset.view === view);
-  ({ recent: Recent, digest: Digest, insights: InsightsView, search: Search, sessions: Sessions, live: Live, status: Status }[view] || Recent)(p, m);
+  ({ recent: Recent, digest: Digest, insights: InsightsView, search: Search, sessions: Sessions, live: Live, stats: Stats, status: Status }[view] || Recent)(p, m);
 }
 
 // ---------------------------------------------------------------- Recent
@@ -594,6 +599,62 @@ async function InsightsView() {
   main.onclick = loopClick;
 }
 
+// ---------------------------------------------------------------- Stats
+const compact = n => n >= 1e9 ? (n / 1e9).toFixed(1) + "B" : n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? (n / 1e3).toFixed(n >= 1e4 ? 0 : 1) + "k" : String(n);
+// One series per chart, one axis, bars anchored to the baseline with 4px rounded tops and 2px gaps.
+function barChart(rows, value, label, tip) {
+  const W = 980, H = 200, L = 44, B = 22, T = 8, max = Math.max(1, ...rows.map(value));
+  const step = Math.pow(10, Math.floor(Math.log10(max))), top = Math.ceil(max / step) * step;
+  const x = i => L + i * (W - L) / rows.length, bw = Math.max(1, (W - L) / rows.length - 2), y = v => T + (H - T - B) * (1 - v / top);
+  const ticks = [0, top / 2, top];
+  const bar = (v, i) => { const h = Math.max(0, H - B - y(v)), r = Math.min(4, bw / 2, h);
+    return h <= 0 ? "" : `<path class="bar" d="M${x(i)},${H - B} v${-(h - r)} q0,${-r} ${r},${-r} h${bw - 2 * r} q${r},0 ${r},${r} v${h - r} z" style="fill:var(--accent)"/>`; };
+  const every = Math.ceil(rows.length / 10);
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(label)}">
+    ${ticks.map(t => `<line class="grid" x1="${L}" x2="${W}" y1="${y(t)}" y2="${y(t)}"/><text x="${L - 6}" y="${y(t) + 4}" text-anchor="end">${compact(t)}</text>`).join("")}
+    ${rows.map((r, i) => `<g class="hit" data-tip="${esc(tip(r))}">${bar(value(r), i)}<rect class="hitbox" x="${x(i)}" y="${T}" width="${bw + 2}" height="${H - T - B}"/></g>`).join("")}
+    ${rows.map((r, i) => i % every ? "" : `<text x="${x(i) + bw / 2}" y="${H - 6}" text-anchor="middle">${esc(r.day.slice(5))}</text>`).join("")}</svg>`;
+}
+function wireTips(root) {
+  let tip = null;
+  root.addEventListener("mousemove", e => {
+    const g = e.target.closest("g.hit");
+    if (!g) { tip?.remove(); tip = null; return; }
+    tip ??= Object.assign(document.createElement("div"), { className: "tip" });
+    if (!tip.isConnected) document.body.append(tip);
+    tip.textContent = g.dataset.tip;
+    tip.style.left = Math.min(e.clientX + 12, innerWidth - tip.offsetWidth - 8) + "px"; tip.style.top = (e.clientY - 34) + "px";
+  });
+  root.addEventListener("mouseleave", () => { tip?.remove(); tip = null; });
+}
+async function Stats(p) {
+  const days = +(p.get("days") || 30), d = await api("/api/stats?days=" + days);
+  // Every day in the range, including quiet ones, so gaps read as gaps.
+  const byDay = Object.fromEntries(d.per_day.map(r => [r.day, r])), rows = [];
+  for (let t = new Date(Date.now() - (days - 1) * 864e5); t <= new Date(); t = new Date(+t + 864e5)) {
+    const k = t.toLocaleDateString("sv-SE");
+    rows.push(byDay[k] || { day: k, sessions: 0, subagents: 0, input: 0, output: 0, cache_read: 0, cache_write: 0 });
+  }
+  const tok = r => (r.input || 0) + (r.output || 0) + (r.cache_write || 0), t = d.totals;
+  main.innerHTML = `<div class="view"><div class="bar"><b>Stats</b>
+      <select id="days">${[7, 30, 90, 365].map(n => `<option value="${n}" ${n === days ? "selected" : ""}>last ${n} days</option>`).join("")}</select>
+      <span class="meta">${num(t.sessions || 0)} sessions · ${num(t.subagents || 0)} subagents · ${compact(tok(t))} tokens (+${compact(t.cache_read || 0)} cache reads)</span></div>
+    <div class="list" id="st">
+      <h3>Sessions per day</h3>${barChart(rows, r => r.sessions, "Sessions per day",
+        r => `${r.day}: ${plural(r.sessions, "session")}, ${plural(r.subagents, "subagent")}`)}
+      <h3>Tokens per day</h3><p class="meta">Input, output and cache writes, by the day a session started; subagents included. Cache reads are left out: they dwarf the rest.</p>
+      ${barChart(rows, tok, "Tokens per day", r => `${r.day}: ${num(tok(r))} tokens (${num(r.output || 0)} output)`)}
+      <details><summary class="meta">Table</summary><table class="kv">${rows.filter(r => r.sessions || r.subagents).map(r =>
+        `<tr><td>${r.day}</td><td>${plural(r.sessions, "session")} · ${plural(r.subagents, "subagent")} · ${num(tok(r))} tokens</td></tr>`).join("")}</table></details>
+      <h3>Per project</h3><table class="kv">${d.per_project.map(r => `<tr><td><a href="/?${qs({ view: "sessions", project: r.encoded_dir })}">${esc(r.project)}</a></td>
+        <td>${plural(r.sessions, "session")} · ${plural(r.subagents, "subagent")} · ${compact(tok(r))} tokens · last ${when(r.last_activity)}</td></tr>`).join("")}</table>
+      <h3>Per model</h3><p class="meta">Sessions that used each model; a session with two models counts for both.</p>
+      <table class="kv">${d.per_model.map(r => `<tr><td>${esc(r.model)}</td><td>${plural(r.sessions, "session")} · ${plural(r.subagents, "subagent")}</td></tr>`).join("")}</table>
+    </div></div>`;
+  $("#days").onchange = e => go("/?" + qs({ view: "stats", days: e.target.value }), true);
+  wireTips($("#st"));
+}
+
 // ---------------------------------------------------------------- Live
 async function Live() {
   const d = await api("/api/live");
@@ -647,6 +708,12 @@ document.addEventListener("keydown", e => {
     return;
   }
   if (e.key === "/") { e.preventDefault(); const box = $(".bar input[type=search]"); box ? box.focus() : go("/?view=search"); return; }
+  if (e.key === "Escape") { $(".keys")?.remove(); return; }
+  if (e.key === "?") { toggleKeys(); return; }
+  // g then a letter: go to a view.
+  if (pendingG && GO[e.key]) { pendingG = false; go(GO[e.key]); return; }
+  pendingG = e.key === "g";
+  if (pendingG) { setTimeout(() => pendingG = false, 1200); return; }
   const cards = [...main.querySelectorAll(".card, .sess .row")];
   if (!cards.length) return;
   if (e.key === "j" || e.key === "k") {
@@ -656,8 +723,28 @@ document.addEventListener("keydown", e => {
   } else if (e.key === "Enter" && cursorIndex >= 0) {
     const c = cards[cursorIndex];
     go(c.dataset.id ? `/s/${c.dataset.id}` : `/s/${c.dataset.session}/${c.dataset.uuid}`);
+  } else if (e.key === "o" && cursorIndex >= 0) {
+    // Open in herdr (or focus its pane) for the selected card's session.
+    cards[cursorIndex].querySelector("button[data-focus],button[data-open]")?.click();
+  } else if (e.key === "c" && cursorIndex >= 0) {
+    const c = cards[cursorIndex], sid = c.dataset.id || c.dataset.session;
+    if (sid) copy(c.dataset.uuid ? `${location.origin}/s/${sid}/${c.dataset.uuid}` : `${location.origin}/s/${sid}`).then(() => toast("Ref copied.", 1500));
   }
 });
+let pendingG = false;
+const GO = { r: "/", d: "/?view=digest", i: "/?view=insights", f: "/?view=search", s: "/?view=sessions", l: "/?view=live", t: "/?view=stats", u: "/?view=status" };
+function toggleKeys() {
+  if ($(".keys")) { $(".keys").remove(); return; }
+  const rows = [["/", "search"], ["j / k", "next / previous card"], ["Enter", "open the selected card"], ["o", "open in herdr, or focus its pane"],
+    ["c", "copy the selected card's ref"], ["g r", "Recent"], ["g d", "Digest"], ["g i", "Insights"], ["g f", "Search"], ["g s", "Sessions"],
+    ["g l", "Live"], ["g t", "Stats"], ["g u", "Status"], ["?", "this list"], ["Esc", "close it, or leave a text box"]];
+  const box = document.createElement("div");
+  box.className = "keys toast";
+  box.style.cssText = "bottom:auto;top:20%;max-width:420px";
+  box.innerHTML = `<b>Keyboard</b><table class="kv" style="margin-top:6px">${rows.map(([k, v]) => `<tr><td><kbd>${k}</kbd></td><td style="color:inherit">${v}</td></tr>`).join("")}</table>`;
+  box.onclick = () => box.remove();
+  document.body.append(box);
+}
 async function foot() {
   try { const s = await api("/api/status"); herdrEnabled = s.herdr.enabled; $("#foot").textContent = `${num(s.index.sessions)} sessions · scanned ${when(s.last_scan?.finished)}`; } catch { }
 }

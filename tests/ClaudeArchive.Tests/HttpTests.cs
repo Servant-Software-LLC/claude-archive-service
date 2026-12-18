@@ -289,5 +289,26 @@ public class HttpTests : IClassFixture<AppFactory>
         Assert.False(status.GetProperty("llm").GetProperty("enabled").GetBoolean());
     }
 
-
+    [Fact]
+    public async Task Stats_count_sessions_subagents_and_tokens()
+    {
+        var c = await Indexed();
+        var rel = $"projects/{TestEnv.Project}/{Fixtures.Session}/subagents/agent-s1.jsonl";
+        _app.Env.Write(rel, Fixtures.Line("assistant-text").Replace("\"a-text\"", "\"a-sub\"").Replace("msg_2", "msg_sub"));
+        JsonElement stats = default;
+        for (var i = 0; i < 200; i++)
+        {
+            await c.PostAsync("/api/rescan", null);
+            stats = await c.GetFromJsonAsync<JsonElement>("/api/stats?days=3650");
+            if (stats.GetProperty("totals").GetProperty("subagents").GetInt64() > 0) break;
+            await Task.Delay(50);
+        }
+        var totals = stats.GetProperty("totals");
+        Assert.True(totals.GetProperty("sessions").GetInt64() >= 1);
+        Assert.True(totals.GetProperty("subagents").GetInt64() >= 1); // subagents are real usage and are counted
+        Assert.True(totals.GetProperty("output").GetInt64() > 0);
+        Assert.Contains(stats.GetProperty("per_project").EnumerateArray(), p => p.GetProperty("project").GetString() == "repo");
+        Assert.NotEmpty(stats.GetProperty("per_model").EnumerateArray());
+        Assert.Matches(@"^\d{4}-\d{2}-\d{2}$", stats.GetProperty("per_day")[0].GetProperty("day").GetString());
+    }
 }

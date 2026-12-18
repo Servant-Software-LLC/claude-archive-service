@@ -26,6 +26,20 @@ scripts/install-launchd.sh
 
 This starts the service at login, keeps it running (log in `data/service.log`), and writes `~/.config/claude-archive/data-dir` so other local tools can find the archive. To try it in the foreground instead: `dotnet run --project src/ClaudeArchive`.
 
+### On a new machine
+
+1. Install the .NET 10 SDK, clone this repo, and run `scripts/install-launchd.sh`. The service now starts at every login and restarts if it stops.
+2. Trust the development certificate once: `dotnet dev-certs https --trust`. Then open https://localhost:5175.
+3. Let Claude Code use it: register the MCP server and copy the skill ([below](#use-it-from-claude-code-mcp)).
+4. Optional, for summaries and Insights: create `src/ClaudeArchive/appsettings.Local.json` (git ignores it) naming a local model ([Local AI](#local-ai-optional)), for example:
+   ```json
+   { "Llm": { "ServerPath": "/path/to/llama.cpp/build/bin/llama-server", "ModelPath": "/path/to/model.gguf" } }
+   ```
+   Then restart the service (below). Everything else works without it.
+5. Optional: install [herdr](https://herdr.dev) for live sessions and **Open in herdr**, and set `Herdr:TerminalApp` (for example `Ghostty`) in the same file to bring your terminal forward.
+
+After a `git pull` or a settings change, restart it; it rebuilds as it starts: `launchctl kickstart -k gui/$(id -u)/local.claude-archive`. Status on the dashboard shows whether the scan, the index, herdr and the local model are healthy.
+
 The dashboard is at https://localhost:5175. If your browser warns about the certificate, trust the .NET development certificate once with `dotnet dev-certs https --trust`. The HTTP API and the MCP server are on http://localhost:5176.
 
 Settings live in `src/ClaudeArchive/appsettings.json`. Put this machine's own values (model paths, a local server's URL) in `src/ClaudeArchive/appsettings.Local.json`, which git ignores. Environment variables override both, for example `Archive__ClaudeRoot`. The Claude folder defaults to `$CLAUDE_CONFIG_DIR`, else `~/.claude`.
@@ -50,6 +64,7 @@ Open https://localhost:5175 (or http://localhost:5176, which needs no certificat
 - **Search**: full-text search with filters (project, role, kind, dates, thinking, meta, subagents), highlighted matches, and deep links (`/?view=search&q=...`).
 - **Sessions**: projects, their sessions (with each one's one-line summary), and the transcript, headed by its local-AI summary (outcome, decisions, open loops, artifacts) and a **Summarise** button: rendered markdown, one collapsible line per tool call with its result, collapsed thinking, compaction boundaries, subagent runs nested under the call that started them, and a copy-ref and copy-text button on every message. Opening a ref (`/s/<session>/<uuid>`) in a browser lands on that message.
 - **Live**: every [herdr](https://herdr.dev) pane running Claude, with its workspace, tab, status (idle, working, blocked, done) and session, and a **Focus pane** button.
+- **Stats**: sessions and tokens per day as simple bar charts (hover for the numbers, or open the table), and sessions, subagents and tokens per project and per model. Subagents are counted: their tokens are real usage.
 - **Status**: scans, mirror size, sessions that exist only in the archive, the coverage floor, index lag, parse errors, unknown record types and Claude Code versions.
 
 ### Open loops
@@ -94,7 +109,7 @@ Every other session has **Open in herdr**, which:
 
 Every value in those commands comes from the archive's database, never from the request, and each runs as an argument list, never through a shell. The endpoint is POST-only behind the Origin check. Without herdr (`Herdr:Enabled: false`, or not installed) the button is **Copy resume command**: `cd '<dir>' && claude --resume <session>`, after the same restore.
 
-Keys: `/` focuses search, `j`/`k` move through cards, `Enter` opens one.
+Keys: `/` focuses search; `j`/`k` move through cards, `Enter` opens one, `o` opens it in herdr (or focuses its pane), `c` copies its ref; `g` then `r`, `d`, `i`, `f`, `s`, `l`, `t` or `u` goes to Recent, Digest, Insights, Search, Sessions, Live, Stats or Status; `?` lists them all.
 
 ## Use it from Claude Code (MCP)
 
@@ -216,6 +231,7 @@ dotnet run --project src/ClaudeArchive -- purge --older-than <days>
 | `POST /api/summary/{id}` | Summarise a session now (422 with the reason when no model is available) |
 | `GET /api/insights` | Themes, decisions, most interesting, every open loop, and the model's state |
 | `POST /api/insights/refresh` | Rebuild Insights in the background (202) |
+| `GET /api/stats?days=` | Sessions and tokens per day, per project and per model |
 | `GET /api/live` | Claude panes in herdr and their sessions |
 | `POST /api/session/{id}/focus` | Focus the session's herdr pane |
 | `POST /api/session/{id}/open` | Open in herdr (see above), or restore and return the resume command without herdr |

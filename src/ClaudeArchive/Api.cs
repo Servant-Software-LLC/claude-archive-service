@@ -245,6 +245,10 @@ static class Api
             return Results.Accepted("/api/insights");
         });
 
+        // ---- Stats ----
+
+        app.MapGet("/api/stats", (int? days) => db.Stats(Math.Clamp(days ?? 30, 1, 3650)));
+
         // ---- Recent feed ----
 
         RecentFilter Recent(string? q, string? project, string? since, string? before, bool? live_only, bool? subagents, string? group,
