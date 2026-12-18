@@ -27,7 +27,7 @@ Goals, in priority order:
 3. **A thorough dashboard** for browsing and reading sessions. It includes a **Recent** feed of the latest prompts and responses across every session (§11a), a **Digest** of what changed since you last looked (§11b), and AI **Insights** with **Open loops** (§11c).
 4. **An MCP server** so agents can search and read past sessions ("what did we decide about Y last month?").
 
-Non-goals for v1: other agents (Codex, Cursor), multi-machine sync, cloud hosting, editing transcripts.
+Non-goals for v1: other agents (Codex, Cursor), multi-machine sync (no `machine` column; §15), cloud hosting, editing transcripts. Cross-linking with the Slack archiver is a permanent non-goal: the tools stay independent (§15).
 
 ## 2. Ownership and portability
 
@@ -44,12 +44,12 @@ The owner already built `slack-archive-service`, a sibling tool that archives Sl
 | Stack | .NET 10 ASP.NET Core minimal API, one project, `Microsoft.Data.Sqlite`, `ModelContextProtocol.AspNetCore` | Yes |
 | Storage | `data/archive.db` (SQLite + FTS5) is the source of truth; `data/md/...` regenerated for grepping | Yes, plus a verbatim raw mirror (see §5) |
 | Files | Flat: `Sync.cs`, `Db.cs`, `Mcp.cs`, `Markdown.cs`, `Program.cs`, `wwwroot/index.html` (single-file dashboard, no JS build step) | Yes |
-| Ports | HTTPS 5173 dashboard, HTTP 5174 MCP | Use **5181 (HTTPS dashboard) / 5182 (HTTP MCP)** so both services can run side by side (§15 `service-ports`) |
+| Ports | HTTPS 5173 dashboard, HTTP 5174 MCP | Use **5175 (HTTPS dashboard) / 5176 (HTTP MCP)** so both services can run side by side (§15 `service-ports`) |
 | Message refs | `https://localhost:5173/m/<channel>/<ts>`: a browser opens the dashboard there; `curl` gets markdown with context | Yes: `/s/<sessionId>/<uuid>` |
 | Run at login | `scripts/install-launchd.sh` (LaunchAgent, KeepAlive, log in `data/service.log`) | Yes |
 | Backup | `scripts/backup.sh`: SQLite online backup + integrity check, rsync with hard links, timestamped folders | Yes |
 | Agent skill | `skills/slack-archive/SKILL.md`, copied to `~/.claude/skills/` | Yes: `skills/claude-archive/SKILL.md` |
-| Local AI | `Llm.cs`: an OpenAI-compatible client for llama.cpp. It uses an already-running server on `:8080` if there is one; otherwise it starts its own on `:8091` with a random per-start API key, stops it after 10 idle minutes, and reads `n_ctx` from `/props` to size prompts (about 3 chars per token, 60 % of context). It disables thinking, uses JSON-schema-constrained output, and strips `<think>` | Same design, two changes. **Own port 8093** (8092 and the reference's 8091 are taken on the owner's machine; §15 `llm-port`). **Reuse an existing server only after checking it**: a port answering proves nothing about which server or model answers, so check `/v1/models` (or `/props`) for the configured model id before reusing it, and otherwise start our own |
+| Local AI | `Llm.cs`: an OpenAI-compatible client for llama.cpp. It uses an already-running server on `:8080` if there is one; otherwise it starts its own on `:8091` with a random per-start API key, stops it after 10 idle minutes, and reads `n_ctx` from `/props` to size prompts (about 3 chars per token, 60 % of context). It disables thinking, uses JSON-schema-constrained output, and strips `<think>` | Same design, but **the endpoint is a setting, not llama.cpp-specific** (§15 `llm-paths`). `Llm:Url`, `Llm:Model` and `Llm:ApiKey` name an existing OpenAI-compatible server (on the owner's main machine, Splash, which needs the model name and key in every request). Use it only after checking `/v1/models` lists `Llm:Model`: a port answering proves nothing about which model answers. Otherwise (e.g. a machine where Splash isn't approved), start our own llama.cpp from `Llm:ServerPath`/`Llm:ModelPath` on **8093** (§15 `llm-port`) with a random per-start key, stopped after 10 idle minutes. Size prompts from `/props` `n_ctx` when the server has it, else from `Llm:ContextTokens`. Verify in Phase 8 that the chosen server honours JSON-schema-constrained output; if not, fall back to JSON mode with validation and retry |
 | Insights | `Insights.cs`: summaries cached per conversation, keyed on its latest message, then one pass over the numbered summaries returning `{title, summary, urgency, refs[]}` items (`burning`, `interesting`, `affecting_me`) stored as JSON in `insights(kind, json, created)`. On-demand summary button. `Redact()` regex before anything reaches the model | Same shape, adapted in §11c |
 | Digest | `/api/digest`: `saved_searches(id, name, q, ..., seen_until)` with a "new" count, a global `digest_seen` timestamp in `meta`, and `POST /api/digest/seen` | Same mechanics, different sections (§11b) |
 | About me | A generated profile from Claude Code prompts and `/context-save` files | **Not copied.** The Slack archiver already builds it from the same data, and two copies would drift. Revisit only if this tool needs a profile on a machine without the Slack archiver |
@@ -117,7 +117,7 @@ flowchart LR
   RAW --> DB["data/archive.db: SQLite and FTS5"]
   RAW -->|"scan as a second Claude root"| EXT["other local tools, read-only"]
   RAW -.->|"manifest.json"| EXT
-  DB --> API["HTTP 5181 and MCP 5182"]
+  DB --> API["HTTP 5175 and MCP 5176"]
   API --> AG["agents and dashboard"]
 ```
 :::
@@ -125,7 +125,7 @@ flowchart LR
 1. **Layout.** `data/raw/` mirrors `~/.claude/` exactly: `projects/<encoded-cwd>/<sessionId>.jsonl`, `<sessionId>/subagents/agent-<id>.jsonl` with its `.meta.json`, `<sessionId>/tool-results/`, `projects/<encoded-cwd>/memory/`, and `history.jsonl`. A tool that can scan a Claude config directory can scan the mirror unchanged.
 2. **Manifest.** `data/raw/manifest.json`: `{ contract_version, source_root, last_complete_scan, files_tracked }`. Contract version 1 starts with Phase 1. A breaking layout change bumps it and the README records the change.
 3. **Write rules.** Whole-line appends and temp-then-rename (§5). Nothing is deleted except by the archive's own `purge` (§5).
-4. **Finding `data/`.** The clone location varies, so consumers need a fixed way to find it (§15, `data-dir-discovery`).
+4. **Finding `data/`.** Data stays in `data/` inside the clone. `scripts/install-launchd.sh` writes its absolute path to `~/.config/claude-archive/data-dir` (one line, no trailing slash); consumers read that file (§15 `data-dir-discovery`).
 5. **API, once a consumer needs more than files:** `GET /api/sessions?changed_since=<cursor>`, `contract_version` in `/api/status`, and per session `models` (main and subagents together), `entrypoint`, `cwd` and `source_deleted_at`.
 6. **Stated limits.** The archive installs no hooks, so it cannot know which endpoint a session called. **`models` is the model name Claude Code wrote, not proof of where inference ran**: a local router can carry an Anthropic model name. The archive's open loops and summaries are leads, not confirmed facts (§11c).
 
@@ -259,7 +259,7 @@ Mirror the Slack archiver's style. Content negotiation on refs: a browser gets t
 
 ## 10. MCP server (agents are first-class)
 
-Use the HTTP transport on `http://localhost:5182/mcp`. Registration: `claude mcp add --transport http --scope user claude-archive http://localhost:5182/mcp`.
+Use the HTTP transport on `http://localhost:5176/mcp`. Registration: `claude mcp add --transport http --scope user claude-archive http://localhost:5176/mcp`.
 
 | Tool | Notes |
 |---|---|
@@ -334,7 +334,7 @@ Use the same mechanics as the Slack archiver: a `digest_seen` marker (default: 7
 
 **The Digest is pull-only.** The archive sends no notifications, emails or nudges. It shows facts about single sessions when you look. Follow-through across projects, and anything a person must confirm, belongs to other tools.
 
-1. **Sessions awaiting a reply:** sessions whose last turn ended with Claude asking for something and no reply since. Detect it from heuristic open loops (below) of kind `question`, `offer` or `unanswered_question`, plus herdr's `agent_status` for live panes (check which values herdr reports, e.g. `blocked`/`waiting` vs `idle`). Sort oldest-waiting first.
+1. **Sessions awaiting a reply:** sessions whose last turn ended with Claude asking for something and no reply since. Detect it from heuristic open loops (below) of kind `unanswered_question` or `todo` only (`question` and `offer` appear in Insights, not here; §15 `heuristic-loops-in-digest`), plus herdr's `agent_status` for live panes (check which values herdr reports, e.g. `blocked`/`waiting` vs `idle`). Sort oldest-waiting first.
 2. **Open loops:** new since the last visit (§11c).
 3. **Saved searches with new matches,** for example a Jira key, a repo name or a person's name. Saved from any search with **Save search**.
 4. **Activity since last visit,** per project: sessions touched, turns, and new sessions started. Each row links to the Recent feed, filtered.
@@ -395,8 +395,10 @@ Use the same mechanics as the Slack archiver: a `digest_seen` marker (default: 7
 
 ## 13. Phases (each ends shippable, with tests)
 
+0. **Repo on GitHub.** Create the public `Servant-Software-LLC/claude-archive-service` repo, add CI, and file **one issue per deferred item** (§15 `track-deferrals`): gzip compression of cold raw files, reusing a repo's herdr tab with pane split, an About-me profile, and support for other agents.
+
 1. **Archive only (do this first, the clock is ticking).** Skeleton project, raw mirror (including `subagents/`, `tool-results/`, `memory/` and `history.jsonl`), whole-line and temp-then-rename writes, `manifest.json` (contract v1), the data-dir pointer, watcher and rescan, launchd install script, backup script, `purge`, `/api/status`. Acceptance: deleting a source file does not remove it from `data/raw/`; a restart resumes from offsets; a reader polling the mirror during heavy appends never reads a partial line; and a tool that scans a Claude config directory can be pointed at `data/raw/` unchanged.
-2. **Parse + index + search API.** Parser with fixtures per record type, schema, FTS, redaction, `history.jsonl` import, `/api/search`, `/s/...` refs as markdown, reindex.
+2. **Parse + index + search API.** Includes the consumer API from §5a (`changed_since` on `/api/sessions`, `contract_version` in `/api/status`). Parser with fixtures per record type, schema, FTS, redaction, `history.jsonl` import, `/api/search`, `/s/...` refs as markdown, reindex.
 3. **MCP + skill.** All tools in §10, condensed `read_session`, skill file, README registration steps. Acceptance: a fresh Claude session using only the MCP can answer "which session did we discuss <topic> in, and what was decided?"
 4. **Dashboard + Recent feed.** Search, sessions, transcript viewer, status, and the Recent feed (§11a) as the landing page, with the `turns` table, SSE and `recent_activity` in MCP. Stats can come last.
 5. **Find source.** Trigram index, normalisation, ranking, the acceptance test in §7.
@@ -439,74 +441,41 @@ Answer these in the review. The repo org, name, visibility and licence are alrea
 :::
 
 :::question
-{"id": "service-ports", "title": "Which ports for the HTTPS dashboard and the HTTP MCP endpoint?", "mode": "single", "options": ["5181 / 5182", "Keep 5175 / 5176"], "recommended": "5181 / 5182", "rationale": "Review comment: if 5175/5176 conflict on this machine, pick new ports from the network registry. Neither is registered, but the registry lists 5181 to 5189 as the unused ASP.NET dev range, and Vite dev servers fall back to 5175/5176 when 5173 is busy. Resolved to 5181 (dashboard) and 5182 (MCP), kept as settings. Register them when the service is first installed.", "target": "human", "answer": ["5181 / 5182"]}
+{"id": "service-ports", "title": "Keep 5175 (HTTPS dashboard) and 5176 (HTTP MCP)?", "mode": "single", "options": ["Keep 5175 / 5176", "Move to another pair (say which)"], "recommended": "Keep 5175 / 5176", "rationale": "Neither port is registered in the network registry, so the review comment's condition (move only on a conflict) does not apply. Residual risk: Vite dev servers fall back to 5175/5176 when 5173 is busy; the service fails loudly on a bind error and both ports are settings. Register them when the service is first installed.", "target": "human", "answer": ["Keep 5175 / 5176"]}
 :::
 
 :::question
-{ "id": "data-dir-discovery", "title": "How do other local tools find the archive's data folder?",
-  "mode": "single", "options": ["data/ in the clone, plus a pointer file ~/.config/claude-archive/data-dir written by the install script", "A fixed per-user default (~/Library/Application Support/claude-archive on macOS, $XDG_DATA_HOME/claude-archive on Linux), overridable", "Configured by hand in each consuming tool"],
-  "recommended": "data/ in the clone, plus a pointer file ~/.config/claude-archive/data-dir written by the install script",
-  "rationale": "The first option keeps the reference implementation's shape (data/ beside the code, which the backup script and the CLAUDE.md sqlite examples assume) and gives consumers one fixed place to look. The second is the platform convention but moves data away from the repo the owner backs up. The third pushes the problem onto every consumer.",
-  "target": "human" }
+{"id": "data-dir-discovery", "title": "How do other local tools find the archive's data folder?", "mode": "single", "options": ["data/ in the clone, plus a pointer file ~/.config/claude-archive/data-dir written by the install script", "A fixed per-user default (~/Library/Application Support/claude-archive on macOS, $XDG_DATA_HOME/claude-archive on Linux), overridable", "Configured by hand in each consuming tool"], "recommended": "data/ in the clone, plus a pointer file ~/.config/claude-archive/data-dir written by the install script", "rationale": "The first option keeps the reference implementation's shape (data/ beside the code, which the backup script and the CLAUDE.md sqlite examples assume) and gives consumers one fixed place to look. The second is the platform convention but moves data away from the repo the owner backs up. The third pushes the problem onto every consumer.", "target": "human", "answer": ["data/ in the clone, plus a pointer file ~/.config/claude-archive/data-dir written by the install script"]}
 :::
 
 :::question
-{ "id": "purge-policy", "title": "When the owner deletes transcripts on purpose (claude purge), what does the archive do?",
-  "mode": "single", "options": ["Keep everything; the archive has its own explicit purge command", "Notice claude purge and delete the same sessions from the archive"],
-  "recommended": "Keep everything; the archive has its own explicit purge command",
-  "rationale": "The archive cannot tell a purge from the 30-day sweep: in both cases the files just disappear. Following deletions would reopen the exact loss the tool exists to prevent. An explicit purge keeps the decision with the owner.",
-  "target": "human" }
+{"id": "purge-policy", "title": "When the owner deletes transcripts on purpose (claude purge), what does the archive do?", "mode": "single", "options": ["Keep everything; the archive has its own explicit purge command", "Notice claude purge and delete the same sessions from the archive"], "recommended": "Keep everything; the archive has its own explicit purge command", "rationale": "The archive cannot tell a purge from the 30-day sweep: in both cases the files just disappear. Following deletions would reopen the exact loss the tool exists to prevent. An explicit purge keeps the decision with the owner.", "target": "human", "answer": ["Keep everything; the archive has its own explicit purge command"]}
 :::
 
 :::question
-{ "id": "index-thinking", "title": "Index thinking blocks by default (stored and searchable, hidden from default results)?",
-  "mode": "bool", "recommended": "Yes",
-  "rationale": "Thinking often holds the reasoning behind a decision, which is what 'why did we pick X?' searches want. It is hidden by default so results stay readable, and there is an off switch. The cost is index size.",
-  "target": "human" }
+{"id": "index-thinking", "title": "Index thinking blocks by default (stored and searchable, hidden from default results)?", "mode": "bool", "recommended": "Yes", "rationale": "Thinking often holds the reasoning behind a decision, which is what 'why did we pick X?' searches want. It is hidden by default so results stay readable, and there is an off switch. The cost is index size.", "target": "human", "answer": ["true"]}
 :::
 
 :::question
-{ "id": "llm-paths", "title": "Which local model and llama.cpp server binary on each machine (Llm:ServerPath, Llm:ModelPath)? Should the archive ever reuse a server that is already running, and if so which one?",
-  "mode": "free-text",
-  "rationale": "Needed only from Phase 8. The owner's machine has several local servers (llama.cpp, Splash, PAIR facades) on shared ports. Reuse is allowed only after checking the model id (§3), so naming the intended model is what makes reuse safe. These are per-machine settings, never committed.",
-  "target": "human" }
+{"id": "llm-paths", "title": "Which local model and llama.cpp server binary on each machine (Llm:ServerPath, Llm:ModelPath)? Should the archive ever reuse a server that is already running, and if so which one?", "mode": "free-text", "rationale": "Needed only from Phase 8. The owner's machine has several local servers (llama.cpp, Splash, PAIR facades) on shared ports. Reuse is allowed only after checking the model id (§3), so naming the intended model is what makes reuse safe. These are per-machine settings, never committed.", "target": "human", "answer": ["On this machine, we should use Splash.  On my work machine, since Splash isn't approved, then fall back to llama.cpp)"]}
 :::
 
 :::question
-{ "id": "machine-column", "title": "Add a machine column now so transcripts from other machines can be imported later?",
-  "mode": "bool", "recommended": "No",
-  "rationale": "YAGNI: multi-machine sync is a v1 non-goal, and the raw mirror keeps everything needed to re-index with a machine column later.",
-  "target": "human" }
+{"id": "machine-column", "title": "Add a machine column now so transcripts from other machines can be imported later?", "mode": "bool", "recommended": "No", "rationale": "YAGNI: multi-machine sync is a v1 non-goal, and the raw mirror keeps everything needed to re-index with a machine column later.", "target": "human", "answer": ["false"]}
 :::
 
 :::question
-{ "id": "slack-crosslink", "title": "Cross-link with the Slack archiver (show 'pasted to Slack' when a Slack message you posted matches an assistant message)?",
-  "mode": "single", "options": ["Leave it out of v1; revisit after Phase 5", "Add it in v1 after Phase 5", "Never; keep the tools independent"],
-  "recommended": "Leave it out of v1; revisit after Phase 5",
-  "rationale": "It's cheap once paste search (Phase 5) exists, since both stores are local SQLite. But it couples two tools, and the Slack archiver may live on a different machine. Phase 5's paste search already answers the main question by hand.",
-  "target": "human" }
+{"id": "slack-crosslink", "title": "Cross-link with the Slack archiver (show 'pasted to Slack' when a Slack message you posted matches an assistant message)?", "mode": "single", "options": ["Leave it out of v1; revisit after Phase 5", "Add it in v1 after Phase 5", "Never; keep the tools independent"], "recommended": "Leave it out of v1; revisit after Phase 5", "rationale": "It's cheap once paste search (Phase 5) exists, since both stores are local SQLite. But it couples two tools, and the Slack archiver may live on a different machine. Phase 5's paste search already answers the main question by hand.", "target": "human", "answer": ["Never; keep the tools independent"]}
 :::
 
 :::question
-{ "id": "heuristic-loops-in-digest", "title": "Should heuristic (non-AI) open loops appear in the Digest's 'Sessions awaiting a reply' by default, given they are low-precision leads?",
-  "mode": "single", "options": ["Yes, ranked and labelled 'possible', with the noise exclusions on", "Only unanswered_question and todo kinds; question and offer only in Insights", "No; show them only in Insights"],
-  "recommended": "Only unanswered_question and todo kinds; question and offer only in Insights",
-  "rationale": "An unanswered AskUserQuestion or an incomplete task list is a strong signal. A reply ending in '?' was the weakest signal in a real human review of a similar detector, and 'Want me to...' offers are often rhetorical. Keeping the Digest to strong signals stops it becoming noise you learn to ignore.",
-  "target": "human" }
+{"id": "heuristic-loops-in-digest", "title": "Should heuristic (non-AI) open loops appear in the Digest's 'Sessions awaiting a reply' by default, given they are low-precision leads?", "mode": "single", "options": ["Yes, ranked and labelled 'possible', with the noise exclusions on", "Only unanswered_question and todo kinds; question and offer only in Insights", "No; show them only in Insights"], "recommended": "Only unanswered_question and todo kinds; question and offer only in Insights", "rationale": "An unanswered AskUserQuestion or an incomplete task list is a strong signal. A reply ending in '?' was the weakest signal in a real human review of a similar detector, and 'Want me to...' offers are often rhetorical. Keeping the Digest to strong signals stops it becoming noise you learn to ignore.", "target": "human", "answer": ["Only unanswered_question and todo kinds; question and offer only in Insights"]}
 :::
 
 :::question
-{ "id": "changed-since-phase", "title": "Which phase adds the consumer API (changed_since cursor and contract_version in /api/status)?",
-  "mode": "single", "options": ["Phase 2, with the search API", "Only when a consumer asks for it"],
-  "recommended": "Phase 2, with the search API",
-  "rationale": "The first known consumer reads files, so the API isn't urgent. But changed_since is a few lines over sessions.updated_at once the index exists, and adding it with the other session endpoints avoids reshaping the API later.",
-  "target": "agent" }
+{"id": "changed-since-phase", "title": "Which phase adds the consumer API (changed_since cursor and contract_version in /api/status)?", "mode": "single", "options": ["Phase 2, with the search API", "Only when a consumer asks for it"], "recommended": "Phase 2, with the search API", "rationale": "The first known consumer reads files, so the API isn't urgent. But changed_since is a few lines over sessions.updated_at once the index exists, and adding it with the other session endpoints avoids reshaping the API later.", "target": "agent", "answer": ["Phase 2, with the search API"]}
 :::
 
 :::question
-{ "id": "track-deferrals", "title": "Nothing tracks the work this plan defers. Once the GitHub repo exists, file issues for it?",
-  "mode": "single", "options": ["File one 'later' issue listing all of them", "File one issue each", "Leave them untracked; this plan records them"],
-  "recommended": "File one 'later' issue listing all of them",
-  "rationale": "Deferred items: gzip compression of cold raw files (§5), reusing a repo's existing herdr tab with pane split (§8a), an About-me profile (§3), and the v1 non-goals (other agents, multi-machine sync, cloud hosting). Once this plan is archived, these sentences are the only record. Nothing can be filed until the repo is created on GitHub.",
-  "target": "human" }
+{"id": "track-deferrals", "title": "Nothing tracks the work this plan defers. Once the GitHub repo exists, file issues for it?", "mode": "single", "options": ["File one 'later' issue listing all of them", "File one issue each", "Leave them untracked; this plan records them"], "recommended": "File one 'later' issue listing all of them", "rationale": "Deferred items: gzip compression of cold raw files (§5), reusing a repo's existing herdr tab with pane split (§8a), an About-me profile (§3), and the v1 non-goals (other agents, multi-machine sync, cloud hosting). Once this plan is archived, these sentences are the only record. Nothing can be filed until the repo is created on GitHub.", "target": "human", "answer": ["File one issue each"]}
 :::
