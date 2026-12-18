@@ -1,0 +1,182 @@
+using Microsoft.Extensions.Configuration;
+
+namespace ClaudeArchive.Tests;
+
+/// <summary>herdr against a fake runner: no real tabs are opened. Pane, tab and workspace JSON is synthetic.</summary>
+public class HerdrTests : IDisposable
+{
+    readonly TestEnv _env = new();
+    readonly List<string[]> _calls = [];
+    readonly Dictionary<string, (int, string, string)> _replies = [];
+    Dictionary<string, int> _markers = [];
+    const string Sid = Fixtures.Session, Live = "bbbbbbbb-0000-0000-0000-000000000002";
+    readonly string _cwd;
+
+    public HerdrTests()
+    {
+        _cwd = Path.Combine(_env.Root, "work", "it's repo"); // a quote in the path: argv keeps it intact
+        Directory.CreateDirectory(_cwd);
+        var line = Fixtures.FullSession().Replace("/Users/test/repo", _cwd.Replace("\\", "\\\\"));
+        _env.Write(TestEnv.SessionRel(Sid), line);
+        _env.Write($"projects/{TestEnv.Project}/{Sid}/subagents/agent-a1.jsonl", Fixtures.Line("assistant-text"));
+        _env.Write($"projects/{TestEnv.Project}/{Sid}/tool-results/r1.txt", "result");
+        _env.NewMirror().Scan();
+        new Indexer(_env.Paths, _env.Db).Run();
+
+        _replies["pane list"] = (0, $$$"""
+            {"id":"1","result":{"type":"pane_list","panes":[
+              {"pane_id":"p1","tab_id":"t1","workspace_id":"w1","agent":"claude","agent_status":"working","cwd":"/x","focused":false,
+               "agent_session":{"agent":"claude","kind":"id","source":"herdr:claude","value":"{{{Live}}}"}},
+              {"pane_id":"p2","tab_id":"t1","workspace_id":"w1","agent":"claude","agent_status":"blocked","cwd":"/y","focused":true},
+              {"pane_id":"p3","tab_id":"t2","workspace_id":"w1","agent":null,"cwd":"/z"}]}}
+            """, "");
+        _replies["tab list"] = (0, """{"id":"2","result":{"type":"tab_list","tabs":[{"tab_id":"t1","label":"widget"},{"tab_id":"t2","label":"shell"}]}}""", "");
+        _replies["workspace list"] = (0, """{"id":"3","result":{"type":"workspace_list","workspaces":[{"workspace_id":"w1","label":"main"}]}}""", "");
+        _replies["pane process-info"] = (0, """{"id":"4","result":{"foreground_processes":[{"pid":4242,"name":"claude"}]}}""", "");
+        _replies["tab create"] = (0, """{"id":"5","result":{"type":"tab_created","tab":{"tab_id":"t9"},"root_pane":{"pane_id":"p9"}}}""", "");
+        _replies["agent start"] = (0, """{"id":"6","result":{}}""", "");
+        _replies["agent focus"] = (0, """{"id":"7","result":{}}""", "");
+    }
+
+    public void Dispose() => _env.Dispose();
+
+    Herdr NewHerdr(bool enabled = true, string terminal = "")
+    {
+        var cfg = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Herdr:Enabled"] = enabled ? "true" : "false", ["Herdr:Path"] = "/fake/herdr", ["Herdr:TerminalApp"] = terminal,
+        }).Build();
+        return new Herdr(cfg, _env.Paths, _env.Db)
+        {
+            Markers = () => _markers,
+            Run = (exe, args, _) =>
+            {
+                _calls.Add([exe, .. args]);
+                var key = string.Join(' ', args.Take(2));
+                return _replies.TryGetValue(key, out var r) ? r : (1, "", $"unexpected: {key}");
+            },
+        };
+    }
+
+    [Fact]
+    public void Maps_panes_to_sessions_by_agent_session_or_by_pid()
+    {
+        _markers = new() { ["cccccccc-0000-0000-0000-000000000003"] = 4242 };
+        var live = NewHerdr().Poll();
+        Assert.Equal(2, live.Count);
+        var a = live[Live];
+        Assert.Equal(("p1", "widget", "main", "working"), (a.PaneId, a.TabLabel, a.WorkspaceLabel, a.Status));
+        var b = live["cccccccc-0000-0000-0000-000000000003"]; // no agent_session: found through the pane's pid
+        Assert.Equal(("p2", "blocked"), (b.PaneId, b.Status));
+    }
+
+    [Fact]
+    public void Without_herdr_nothing_is_live_and_nothing_runs()
+    {
+        Assert.Empty(NewHerdr(enabled: false).Poll());
+        Assert.Empty(_calls);
+    }
+
+    [Fact]
+    public void A_live_session_is_focused_not_reopened()
+    {
+        var h = NewHerdr(terminal: "SomeTerminal");
+        _replies["pane list"] = (0, _replies["pane list"].Item2.Replace(Live, Sid), "");
+        var r = h.Open(Sid);
+        Assert.Equal("focused", r.Action);
+        Assert.Contains(_calls, c => c.SequenceEqual(new[] { "/fake/herdr", "agent", "focus", "p1" }));
+        Assert.Contains(_calls, c => c[0] == "/usr/bin/open" && c[1] == "-a" && c[2] == "SomeTerminal" || !OperatingSystem.IsMacOS());
+        Assert.DoesNotContain(_calls, c => c.Length > 2 && c[1] == "tab" && c[2] == "create");
+    }
+
+    [Fact]
+    public void Opens_a_new_tab_and_resumes_with_argv_built_from_the_database()
+    {
+        var r = NewHerdr().Open(Sid);
+        Assert.Equal("opened", r.Action);
+        var create = _calls.Single(c => c[1] == "tab" && c[2] == "create");
+        Assert.Equal(new[] { "/fake/herdr", "tab", "create", "--cwd", _cwd, "--label", "it's repo", "--focus" }, create);
+        var start = _calls.Single(c => c[1] == "agent" && c[2] == "start");
+        Assert.Equal(new[] { "/fake/herdr", "agent", "start", "widget-log-rotation", "--kind", "claude", "--pane", "p9", "--", "--resume", Sid }, start);
+    }
+
+    [Fact]
+    public void Refuses_a_session_running_outside_herdr()
+    {
+        _markers = new() { [Sid] = 999 };
+        var r = NewHerdr().Open(Sid);
+        Assert.Equal("error", r.Action);
+        Assert.Contains("another terminal", r.Message);
+        Assert.DoesNotContain(_calls, c => c.Length > 2 && c[1] == "tab" && c[2] == "create");
+    }
+
+    [Fact]
+    public void Refuses_when_the_directory_is_gone()
+    {
+        Directory.Delete(_cwd);
+        var r = NewHerdr().Open(Sid);
+        Assert.Equal("error", r.Action);
+        Assert.Contains(_cwd, r.Message);
+    }
+
+    [Theory]
+    [InlineData("not-a-guid")]
+    [InlineData("agent-a1")]
+    [InlineData("99999999-0000-0000-0000-000000000009")]
+    public void Rejects_bad_or_unknown_ids(string id)
+    {
+        Assert.Equal("error", NewHerdr().Open(id).Action);
+        Assert.DoesNotContain(_calls, c => c.Length > 2 && c[1] == "tab" && c[2] == "create");
+    }
+
+    [Fact]
+    public void Restores_only_missing_files_and_never_overwrites()
+    {
+        var main = _env.Src(TestEnv.SessionRel(Sid));
+        File.Delete(main);
+        File.Delete(_env.Src($"projects/{TestEnv.Project}/{Sid}/subagents/agent-a1.jsonl"));
+        File.WriteAllText(_env.Src($"projects/{TestEnv.Project}/{Sid}/tool-results/r1.txt"), "changed locally");
+
+        var restored = NewHerdr(enabled: false).Restore(Sid);
+
+        Assert.Equal(2, restored.Count);
+        Assert.Equal(File.ReadAllText(_env.Raw(TestEnv.SessionRel(Sid))), File.ReadAllText(main));
+        Assert.Equal("changed locally", File.ReadAllText(_env.Src($"projects/{TestEnv.Project}/{Sid}/tool-results/r1.txt")));
+        Assert.Equal(2, File.ReadAllLines(_env.Paths.RestoreLog).Length);
+        Assert.Empty(NewHerdr(enabled: false).Restore(Sid)); // nothing missing any more
+    }
+
+    [Fact]
+    public void Without_herdr_open_restores_and_returns_a_quoted_resume_command()
+    {
+        File.Delete(_env.Src(TestEnv.SessionRel(Sid)));
+        var r = NewHerdr(enabled: false).Open(Sid);
+        Assert.Equal("copy", r.Action);
+        Assert.Equal($"cd '{_cwd.Replace("'", "'\\''")}' && claude --resume {Sid}", r.Command);
+        Assert.Contains(TestEnv.SessionRel(Sid), r.Restored!);
+        Assert.Empty(_calls);
+    }
+
+    [Fact]
+    public void A_failed_start_leaves_the_tab_and_reports_why()
+    {
+        _replies["agent start"] = (1, "", "timed out waiting for claude");
+        var r = NewHerdr().Open(Sid);
+        Assert.Equal("error", r.Action);
+        Assert.Contains("timed out", r.Message);
+        Assert.DoesNotContain(_calls, c => c.Contains("close"));
+    }
+
+    [Theory]
+    [InlineData("Widget log rotation", "x", "widget-log-rotation")]
+    [InlineData("2026 plan: ports & DNS!", "x", "claude-2026-plan-ports-dns")]
+    [InlineData(null, "it's repo", "it-s-repo")]
+    [InlineData("A very long session title that keeps going and going", "x", "a-very-long-session-title-that-k")]
+    [InlineData("¿¿??", "", "claude-")]
+    public void Agent_names_follow_herdrs_rules(string? title, string fallback, string expected)
+    {
+        var name = Herdr.AgentName(title, fallback);
+        Assert.Equal(expected, name);
+        Assert.Matches("^[a-z][a-z0-9_-]{0,31}$", name);
+    }
+}

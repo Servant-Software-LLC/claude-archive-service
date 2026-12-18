@@ -27,7 +27,9 @@ builder.Services.AddSingleton(sp =>
     return indexer;
 });
 builder.Services.AddSingleton<Markdown>();
-builder.Services.AddSingleton<LiveSessions>();
+builder.Services.AddSingleton<Herdr>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<Herdr>());
+builder.Services.AddSingleton(sp => new LiveSessions(paths, sp.GetRequiredService<Herdr>()));
 builder.Services.AddSingleton(sp =>
 {
     var purger = ActivatorUtilities.CreateInstance<Purger>(sp);
@@ -75,7 +77,7 @@ app.Use(async (ctx, next) =>
 app.UseDefaultFiles();
 app.UseStaticFiles();
 
-app.MapGet("/api/status", (Archiver archiver, Indexer indexer, IConfiguration config) => Status.Build(paths, db, archiver, indexer, config));
+app.MapGet("/api/status", (Archiver archiver, Indexer indexer, Herdr herdr, IConfiguration config) => Status.Build(paths, db, archiver, indexer, herdr, config));
 
 Api.Map(app);
 app.MapMcp("/mcp");

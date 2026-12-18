@@ -195,6 +195,32 @@ static class ArchiveTools
         return sb.Length == 0 ? $"No turns since {since}." : sb.ToString();
     }
 
+    // ---------------------------------------------------------------- locate
+
+    [McpServerTool(Name = "locate_session", ReadOnly = true), Description(
+        "Where is a session now? If it is open in herdr: its workspace, tab, pane and status (idle, working, blocked, done). " +
+        "If it runs in another terminal, says so. Otherwise: the command that resumes it, and whether Claude Code has already " +
+        "deleted the transcript (then the dashboard's Open in herdr, or Copy resume command, puts it back first). Never launches anything.")]
+    public static string LocateSession(Db db, Herdr herdr, LiveSessions live, IConfiguration cfg,
+        [Description("Session id, or a session or message ref.")] string session)
+    {
+        var (id, _) = ParseRef(session);
+        if (id == null || db.Session(id) is not { } s) return $"No archived session {session}.";
+        var sb = new StringBuilder($"{Clean(s["title"], 120)} [{s["project"]}] · last activity {At(s["ended_at"])}\n");
+        if (live.Pane(id) is { } p)
+            return sb.Append($"Open in herdr: workspace {p.WorkspaceLabel ?? p.WorkspaceId}, tab {p.TabLabel ?? p.TabId}, pane {p.PaneId}, status {p.Status}.").ToString();
+        if (live.SessionIds.Contains(id))
+            return sb.Append("Running in a terminal outside herdr (a live Claude Code process has it). Do not resume it a second time.").ToString();
+        if (s["kind"] as string != "main")
+            return sb.Append($"A subagent session; it cannot be resumed on its own. Its parent is {s["parent_session_id"]}.").ToString();
+        var cwd = herdr.ResumeDir(id);
+        sb.Append($"Not open. Resume it with: {Herdr.ResumeCommand(cwd ?? "?", id)}");
+        if (cwd != null && !Directory.Exists(cwd)) sb.Append($"\nWarning: that directory no longer exists.");
+        if (s["source_deleted_at"] != null)
+            sb.Append("\nClaude Code has deleted this transcript; use the dashboard's Open in herdr or Copy resume command, which restores it first.");
+        return sb.ToString();
+    }
+
     // ---------------------------------------------------------------- browse
 
     [McpServerTool(Name = "list_sessions", ReadOnly = true), Description(

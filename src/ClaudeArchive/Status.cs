@@ -12,7 +12,7 @@ static class Security
 
 static class Status
 {
-    public static object Build(ArchivePaths paths, Db db, Archiver archiver, Indexer indexer, IConfiguration config)
+    public static object Build(ArchivePaths paths, Db db, Archiver archiver, Indexer indexer, Herdr herdr, IConfiguration config)
     {
         var lastRun = db.Query("SELECT started, finished, files, changed, appended, rewritten, deleted, mirror_bytes, errors FROM scan_runs ORDER BY id DESC LIMIT 1").FirstOrDefault();
         if (lastRun?["errors"] is string e) lastRun["errors"] = JsonSerializer.Deserialize<List<string>>(e);
@@ -33,6 +33,7 @@ static class Status
             coverage_floor = db.Scalar(MainTranscript("MIN(mtime)")) is long ms
                 ? DateTimeOffset.FromUnixTimeMilliseconds(ms).UtcDateTime : (DateTime?)null,
             cleanup_period_days = cleanup,
+            herdr = new { enabled = herdr.Enabled, live_panes = herdr.Live.Count, last_poll = herdr.LastPoll, error = herdr.LastError },
             indexing = indexer.Running,
             reindexing = archiver.Reindexing,
             index = new

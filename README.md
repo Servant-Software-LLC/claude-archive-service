@@ -47,7 +47,23 @@ Open https://localhost:5175 (or http://localhost:5176, which needs no certificat
 - **Find source** (in Search): paste text copied from a terminal or Slack to find the message it came from. Markdown markers, backticks, link targets, smart quotes, bullets and line wrapping are ignored: both sides are normalised, the paste is cut into a few distinctive eight-word windows, each is looked up in a trigram index, and messages are ranked by how many windows they contain. The original reply ranks above later prompts that quoted it.
 - **Search**: full-text search with filters (project, role, kind, dates, thinking, meta, subagents), highlighted matches, and deep links (`/?view=search&q=...`).
 - **Sessions**: projects, their sessions, and the transcript: rendered markdown, one collapsible line per tool call with its result, collapsed thinking, compaction boundaries, subagent runs nested under the call that started them, and a copy-ref and copy-text button on every message. Opening a ref (`/s/<session>/<uuid>`) in a browser lands on that message.
+- **Live**: every [herdr](https://github.com/ogulcancelik/herdr) pane running Claude, with its workspace, tab, status (idle, working, blocked, done) and session, and a **Focus pane** button.
 - **Status**: scans, mirror size, sessions that exist only in the archive, the coverage floor, index lag, parse errors, unknown record types and Claude Code versions.
+
+### herdr (optional)
+
+When `herdr` is on `PATH` (or `Herdr:Path` points at it) the service polls `herdr pane list` every 15 seconds and maps each Claude pane to its session, through herdr's `agent_session`, or through the pane's process id and Claude Code's `~/.claude/sessions/<pid>.json` marker. Sessions open in a pane get a badge with the tab name and status, and a **Focus pane** button.
+
+Every other session has **Open in herdr**, which:
+
+1. focuses the session's pane if it is already open;
+2. refuses if a Claude Code process outside herdr has the session (resuming it twice would corrupt it);
+3. refuses if the session's directory no longer exists, and shows the path;
+4. puts a pruned transcript back into `~/.claude/projects/` from the archive: only files that are missing, never overwriting one, each logged to `data/restore.log`. This is the only time the service writes into `~/.claude`, and a restored, resumed session is new activity to any other tool that watches it;
+5. creates a tab in the session's directory, labelled with its folder name (`herdr tab create --cwd --label --focus`, in `Herdr:Workspace` if set), and starts `claude --resume <session>` in it (`herdr agent start`);
+6. brings `Herdr:TerminalApp` (for example `Ghostty`) to the front, if set.
+
+Every value in those commands comes from the archive's database, never from the request, and each runs as an argument list, never through a shell. The endpoint is POST-only behind the Origin check. Without herdr (`Herdr:Enabled: false`, or not installed) the button is **Copy resume command**: `cd '<dir>' && claude --resume <session>`, after the same restore.
 
 Keys: `/` focuses search, `j`/`k` move through cards, `Enter` opens one.
 
@@ -74,9 +90,10 @@ mkdir -p ~/.claude/skills && cp -R skills/claude-archive ~/.claude/skills/
 | `read_message` | One message by ref, with the records around it |
 | `search_prompts` | The prompts you typed, from `history.jsonl` |
 | `find_source` | Paste in, ranked `{session, message ref, confidence}` out |
+| `locate_session` | Is a session open in herdr (workspace, tab, pane, status), running elsewhere, or closed (with the resume command)? Never launches anything |
 | `recent_activity` | The newest turns across all sessions, or each session's latest: "what have my sessions been doing?" |
 
-The rest of the planned tools arrive with the features they serve: `locate_session` (herdr), `get_digest` and `list_open_loops`, and `get_session_summary` and `get_insights` (local AI).
+The rest of the planned tools arrive with the features they serve: `get_digest` and `list_open_loops`, and `get_session_summary` and `get_insights` (local AI).
 
 Refs in tool output use `Archive:BaseUrl` (`http://localhost:5176`), so agents can fetch them with curl without trusting the dashboard's development certificate.
 
@@ -156,6 +173,9 @@ dotnet run --project src/ClaudeArchive -- purge --older-than <days>
 | `GET /s/{session}`, `GET /s/{session}/{uuid}` | Refs (see above) |
 | `GET /raw/{session}` | The archived transcript as JSONL, redacted line by line |
 | `POST /api/find-source` | `{"text": "...", "limit": 10}`: where a paste came from, with confidence and ref |
+| `GET /api/live` | Claude panes in herdr and their sessions |
+| `POST /api/session/{id}/focus` | Focus the session's herdr pane |
+| `POST /api/session/{id}/open` | Open in herdr (see above), or restore and return the resume command without herdr |
 | `GET /api/recent` | Turns, newest first. `q`, `project`, `since` (`today`, `24h`, `7d`, `6h`, or a date), `before` (paging), `live_only`, `subagents`, `group=session`, `limit` |
 | `GET /api/recent/stream` | Server-sent events: `event: turns` with the turns added or changed, filtered like `/api/recent` |
 | `GET /api/turn/{id}/tools` | The tool calls made during a turn |

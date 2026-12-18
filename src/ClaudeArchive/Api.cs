@@ -51,9 +51,12 @@ static class Api
             r["prompt_ref"] = Markdown.Ref(baseUrl, sid, (string)r["prompt_uuid"]!);
             r["reply_ref"] = r["reply_uuid"] is string ru ? Markdown.Ref(baseUrl, sid, ru) : null;
             r["live"] = liveIds.Contains(sid);
+            r["pane"] = live.Pane(sid);
         }
         return rows;
     }
+
+    static IResult Reply(OpenResult r) => r.Ok ? Results.Ok(r) : Results.UnprocessableEntity(r);
 
     static bool WantsHtml(HttpRequest r) => r.Headers.Accept.ToString().Contains("text/html");
 
@@ -118,7 +121,9 @@ static class Api
             var rows = db.Transcript(id, start, limit ?? 500, condensed == true);
             s["ref"] = Markdown.Ref(BaseUrl(req), id);
             s["subagents"] = db.Query("SELECT id, title, agent_type, parent_tool_use_id, started_at, message_count FROM sessions WHERE parent_session_id=$p ORDER BY started_at", ("$p", id));
-            s["live"] = req.HttpContext.RequestServices.GetRequiredService<LiveSessions>().SessionIds.Contains(id);
+            var liveSessions = req.HttpContext.RequestServices.GetRequiredService<LiveSessions>();
+            s["live"] = liveSessions.SessionIds.Contains(id);
+            s["pane"] = liveSessions.Pane(id);
             s.Remove("raw_path");
             return Results.Ok(new { session = s, total = db.TranscriptCount(id, false), offset = start, messages = WithRefs(BaseUrl(req), rows) });
         });
@@ -158,6 +163,30 @@ static class Api
                 @ref = Markdown.Ref(BaseUrl(req), h.SessionId, h.Uuid),
             }));
         });
+
+        // ---- herdr: live panes, Focus, Open in herdr ----
+
+        app.MapGet("/api/live", (HttpRequest req, Herdr herdr) =>
+        {
+            var panes = herdr.Live.Values.ToList();
+            var sessions = db.Sessions(kind: null, ids: panes.Select(p => p.SessionId).ToList(), limit: 500).ToDictionary(s => (string)s["id"]!);
+            return new
+            {
+                enabled = herdr.Enabled, last_poll = herdr.LastPoll, error = herdr.LastError,
+                panes = panes.OrderBy(p => p.WorkspaceLabel).ThenBy(p => p.TabLabel).Select(p => new
+                {
+                    pane = p, title = sessions.GetValueOrDefault(p.SessionId)?["title"], project = sessions.GetValueOrDefault(p.SessionId)?["project"],
+                    last_activity = sessions.GetValueOrDefault(p.SessionId)?["ended_at"], @ref = Markdown.Ref(BaseUrl(req), p.SessionId),
+                }),
+            };
+        });
+
+        app.MapPost("/api/session/{id}/focus", (string id, Herdr herdr) =>
+            !ValidSessionId(id) ? Results.BadRequest("Not a session id") : Reply(herdr.Focus(id)));
+
+        // Launches processes: POST only, behind the Origin/Host checks; every argument comes from the database.
+        app.MapPost("/api/session/{id}/open", async (string id, Herdr herdr) =>
+            !Guid.TryParse(id, out _) ? Results.BadRequest("Not a session id") : Reply(await Task.Run(() => herdr.Open(id))));
 
         // ---- Recent feed ----
 

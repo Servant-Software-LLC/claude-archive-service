@@ -1,13 +1,17 @@
 namespace ClaudeArchive;
 
 /// <summary>
-/// Which sessions are open right now. Phase 2 has no terminal linkage yet, so this reads Claude Code's own live-session
-/// markers (~/.claude/sessions/&lt;pid&gt;.json) for the sessionId only. Credentials in those files are never read into
+/// Which sessions are open right now: herdr's panes (when herdr is there), plus Claude Code's own live-session markers
+/// (~/.claude/sessions/&lt;pid&gt;.json), read for the sessionId and pid only. Credentials in those files are never read into
 /// anything that is stored or logged.
 /// </summary>
-sealed class LiveSessions(ArchivePaths paths)
+sealed class LiveSessions(ArchivePaths paths, Herdr? herdr = null)
 {
-    public IReadOnlyCollection<string> SessionIds => ReadMarkers().Keys.ToList();
+    /// <summary>Sessions open right now: in a herdr pane, or with a live Claude Code process.</summary>
+    public IReadOnlyCollection<string> SessionIds => (herdr?.Live.Keys ?? []).Union(ReadMarkers().Keys).ToList();
+
+    /// <summary>The herdr pane a session is open in, if any.</summary>
+    public LivePane? Pane(string sessionId) => herdr != null && herdr.Live.TryGetValue(sessionId, out var p) ? p : null;
 
     /// <summary>sessionId → pid, for every marker whose process is still running.</summary>
     public Dictionary<string, int> ReadMarkers()

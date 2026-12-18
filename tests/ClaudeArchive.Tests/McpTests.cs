@@ -35,7 +35,7 @@ public class McpTests : IClassFixture<AppFactory>
     {
         await using var c = await Client();
         var tools = await c.ListToolsAsync();
-        Assert.Superset(new HashSet<string> { "get_status", "search_messages", "list_sessions", "list_projects", "read_session", "read_message", "search_prompts", "recent_activity", "find_source" },
+        Assert.Superset(new HashSet<string> { "get_status", "search_messages", "list_sessions", "list_projects", "read_session", "read_message", "search_prompts", "recent_activity", "find_source", "locate_session" },
             tools.Select(t => t.Name).ToHashSet());
         var search = tools.Single(t => t.Name == "search_messages");
         Assert.Contains("FTS5", search.Description);
@@ -83,6 +83,14 @@ public class McpTests : IClassFixture<AppFactory>
         var text = await Call(c, "find_source", new() { ["text"] = "Done: the *widget* logs are rotated. Want me to add a cron job?" });
         Assert.StartsWith("100%", text);
         Assert.Contains("/a-text", text);
+    }
+
+    [Fact]
+    public async Task Locate_session_gives_the_resume_command()
+    {
+        await using var c = await Client();
+        var text = await Call(c, "locate_session", new() { ["session"] = Fixtures.Session });
+        Assert.Contains($"claude --resume {Fixtures.Session}", text);
     }
 
     [Fact]

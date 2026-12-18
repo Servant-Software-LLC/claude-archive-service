@@ -234,4 +234,17 @@ public class HttpTests : IClassFixture<AppFactory>
         Assert.EndsWith("/a-text", hits[0].GetProperty("ref").GetString());
         Assert.Equal(HttpStatusCode.BadRequest, (await c.PostAsJsonAsync("/api/find-source", new { text = " " })).StatusCode);
     }
+
+    [Fact]
+    public async Task Open_in_herdr_is_post_only_and_refuses_cross_origin()
+    {
+        var c = await Indexed();
+        var req = new HttpRequestMessage(HttpMethod.Post, $"/api/session/{Fixtures.Session}/open");
+        req.Headers.Add("Origin", "https://evil.example");
+        Assert.Equal(HttpStatusCode.Forbidden, (await c.SendAsync(req)).StatusCode);
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, (await c.GetAsync($"/api/session/{Fixtures.Session}/open")).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await c.PostAsync("/api/session/agent-x/open", null)).StatusCode);
+        var live = await c.GetFromJsonAsync<JsonElement>("/api/live");
+        Assert.False(live.GetProperty("enabled").GetBoolean()); // the test host disables herdr
+    }
 }
