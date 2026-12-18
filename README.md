@@ -39,6 +39,17 @@ Linux works for development and CI. There is no systemd unit yet.
 - **Append-only detection.** For each file, the service tracks its size, its modification time and its first 4 KB. A file that grew with an unchanged head is appended from the last offset. A file that shrank or whose head changed was rewritten: the previous mirror copy is kept as `<name>.superseded-<utc>`, and the new content replaces it.
 - **Never read or stored:** `sessions/*.key`, peer tokens, and anything outside `projects/` and `history.jsonl`.
 
+## The dashboard
+
+Open https://localhost:5175 (or http://localhost:5176, which needs no certificate).
+
+- **Recent** (the landing page): every session's latest turns in one stream, newest first. A turn is a prompt you typed and Claude's final text reply, with the tool calls in between folded into a count. New turns arrive live over server-sent events; when you have scrolled down, a "N new" pill waits instead of moving the page. Filter by project, period (today, 24 h, 7 d), live sessions, or text, and switch to **latest per session** for a one-card-per-session overview of what every session is doing. A turn is *no reply yet* while Claude is still working and *interrupted* when the next prompt came before a reply. Subagents are hidden unless you ask for them.
+- **Search**: full-text search with filters (project, role, kind, dates, thinking, meta, subagents), highlighted matches, and deep links (`/?view=search&q=...`).
+- **Sessions**: projects, their sessions, and the transcript: rendered markdown, one collapsible line per tool call with its result, collapsed thinking, compaction boundaries, subagent runs nested under the call that started them, and a copy-ref and copy-text button on every message. Opening a ref (`/s/<session>/<uuid>`) in a browser lands on that message.
+- **Status**: scans, mirror size, sessions that exist only in the archive, the coverage floor, index lag, parse errors, unknown record types and Claude Code versions.
+
+Keys: `/` focuses search, `j`/`k` move through cards, `Enter` opens one.
+
 ## Use it from Claude Code (MCP)
 
 Register the MCP server once, at user scope, so every session can search past sessions:
@@ -61,8 +72,9 @@ mkdir -p ~/.claude/skills && cp -R skills/claude-archive ~/.claude/skills/
 | `read_session` | A session as markdown, paged; condensed by default (prompts, replies, one line per tool call) |
 | `read_message` | One message by ref, with the records around it |
 | `search_prompts` | The prompts you typed, from `history.jsonl` |
+| `recent_activity` | The newest turns across all sessions, or each session's latest: "what have my sessions been doing?" |
 
-The rest of the planned tools arrive with the features they serve: `recent_activity` (Recent feed), `find_source`, `locate_session` (herdr), `get_digest` and `list_open_loops`, and `get_session_summary` and `get_insights` (local AI).
+The rest of the planned tools arrive with the features they serve: `find_source`, `locate_session` (herdr), `get_digest` and `list_open_loops`, and `get_session_summary` and `get_insights` (local AI).
 
 Refs in tool output use `Archive:BaseUrl` (`http://localhost:5176`), so agents can fetch them with curl without trusting the dashboard's development certificate.
 
@@ -135,11 +147,14 @@ dotnet run --project src/ClaudeArchive -- purge --older-than <days>
 | `POST /api/reindex` | Rebuild the index from the mirror |
 | `GET /api/search` | Full-text search. `q`, `project`, `session`, `from`, `to` (`yyyy-MM-dd` or ISO), `role` (`user`, `assistant`, `system`), `kind` (`text`, `thinking`, `tool_use`, `tool_result`, `compact`, …), `branch`, `model`, `meta=true`, `thinking=true`, `subagents=false`, `live_only=true`, `sort=recent`, `limit`, `offset` |
 | `GET /api/sessions` | Session summaries, newest first. `project`, `from`, `to`, `q` (title or first prompt), `kind` (`main`, `subagent`, `all`), `branch`, `live_only`, `limit`, `offset`. `changed_since=<unix seconds>` returns sessions whose `updated_at` is later, oldest change first, for consumers that sync incrementally |
-| `GET /api/session/{id}` | One session: summary, subagents, and messages (`offset`, `limit`, `condensed=true`) |
+| `GET /api/session/{id}` | One session: summary, subagents, and messages (`offset`, `limit`, `condensed=true`, `at=<uuid>` to page around a message) |
 | `GET /api/projects` | Projects with session counts and last activity |
 | `GET /api/prompts` | Typed prompts from `history.jsonl`. `q`, `project`, `limit` |
 | `GET /s/{session}`, `GET /s/{session}/{uuid}` | Refs (see above) |
 | `GET /raw/{session}` | The archived transcript as JSONL, redacted line by line |
+| `GET /api/recent` | Turns, newest first. `q`, `project`, `since` (`today`, `24h`, `7d`, `6h`, or a date), `before` (paging), `live_only`, `subagents`, `group=session`, `limit` |
+| `GET /api/recent/stream` | Server-sent events: `event: turns` with the turns added or changed, filtered like `/api/recent` |
+| `GET /api/turn/{id}/tools` | The tool calls made during a turn |
 
 The service listens on localhost only. Host filtering blocks DNS-rebinding reads, and an Origin check blocks cross-site writes.
 

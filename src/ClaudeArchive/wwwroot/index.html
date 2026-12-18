@@ -1,5 +1,474 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>Claude Archive</title></head>
-<body><h1>Claude Archive</h1><pre id="s">Loading status…</pre>
-<script>fetch('/api/status').then(r => r.json()).then(j => s.textContent = JSON.stringify(j, null, 2));</script>
-</body></html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Claude Archive</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<style>
+:root {
+  --bg: #F5F4EE; --panel: #FFFFFF; --soft: #EDEBE3; --line: #DEDAD0; --text: #1F1E1D; --muted: #6E6A60;
+  --accent: #C96442; --accent-soft: #F4E3DA; --user: #F0EEE6; --code: #F2F0E8; --mark: #F6D8A8; --ok: #2F7D4F; --warn: #A1531F;
+  font-family: ui-sans-serif, -apple-system, "Segoe UI", system-ui, sans-serif; font-size: 14px;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #262624; --panel: #30302E; --soft: #383835; --line: #46453F; --text: #ECEBE6; --muted: #A5A196;
+    --accent: #D97757; --accent-soft: #4A342B; --user: #3A3936; --code: #1F1F1D; --mark: #6B4A1F; --ok: #6CC08B; --warn: #E3A06D; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); display: flex; height: 100vh; overflow: hidden; }
+a { color: var(--accent); text-decoration: none; } a:hover { text-decoration: underline; }
+button { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 3px 9px; cursor: pointer; }
+button:hover { border-color: var(--accent); } button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+input, select { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
+input:focus, select:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
+nav { width: 168px; flex: none; background: var(--soft); border-right: 1px solid var(--line); display: flex; flex-direction: column; padding: 12px 8px; gap: 2px; }
+nav .brand { display: flex; align-items: center; gap: 8px; font-weight: 600; padding: 4px 8px 14px; }
+nav .brand img { width: 26px; height: 26px; }
+nav a { color: var(--text); padding: 6px 10px; border-radius: 6px; }
+nav a.cur { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+nav a:hover { text-decoration: none; background: var(--panel); }
+nav .foot { margin-top: auto; color: var(--muted); font-size: 12px; padding: 8px; }
+main { flex: 1; display: flex; min-width: 0; }
+.view { flex: 1; overflow: auto; min-width: 0; }
+.bar { position: sticky; top: 0; z-index: 2; background: var(--bg); border-bottom: 1px solid var(--line); padding: 10px 18px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.bar input[type=search] { flex: 1; min-width: 220px; }
+.list { padding: 12px 18px; max-width: 1050px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; margin-bottom: 10px; }
+.card.sel { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.meta { color: var(--muted); font-size: 12px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.meta b { color: var(--text); font-weight: 600; }
+.badge { font-size: 11px; padding: 1px 7px; border-radius: 9px; background: var(--soft); color: var(--muted); }
+.badge.live { background: var(--ok); color: #fff; } .badge.warn { background: var(--warn); color: #fff; }
+.prompt { background: var(--user); border-radius: 8px; padding: 6px 10px; margin: 8px 0 6px; white-space: pre-wrap; word-break: break-word; }
+.clamp { overflow: hidden; position: relative; } .clamp.p { max-height: 8.5em; } .clamp.r { max-height: 14.5em; }
+.more { font-size: 12px; }
+.pill { position: fixed; top: 58px; left: 50%; transform: translateX(-50%); z-index: 5; background: var(--accent); color: #fff; border: 0; border-radius: 16px; padding: 5px 14px; box-shadow: 0 2px 8px #0003; }
+.md p { margin: 0.35em 0; } .md pre { background: var(--code); padding: 8px 10px; border-radius: 6px; overflow: auto; font-size: 12.5px; }
+.md code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; background: var(--code); padding: 1px 4px; border-radius: 4px; }
+.md pre code { padding: 0; background: none; } .md h1, .md h2, .md h3, .md h4 { margin: 0.6em 0 0.3em; font-size: 1.05em; }
+.md ul, .md ol { margin: 0.3em 0; padding-left: 1.5em; } .md table { border-collapse: collapse; } .md td, .md th { border: 1px solid var(--line); padding: 2px 6px; }
+mark { background: var(--mark); color: inherit; border-radius: 2px; }
+.cols { display: flex; flex: 1; min-width: 0; }
+.side { width: 230px; flex: none; overflow: auto; border-right: 1px solid var(--line); padding: 8px; }
+.side div { padding: 5px 8px; border-radius: 6px; cursor: pointer; display: flex; justify-content: space-between; gap: 6px; }
+.side div:hover { background: var(--soft); } .side div.cur { background: var(--accent-soft); color: var(--accent); }
+.side .n { color: var(--muted); font-size: 12px; }
+.sess { width: 360px; flex: none; overflow: auto; border-right: 1px solid var(--line); }
+.sess .row { padding: 8px 12px; border-bottom: 1px solid var(--line); cursor: pointer; }
+.sess .row:hover { background: var(--soft); } .sess .row.cur { background: var(--accent-soft); }
+.sess .t { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.read { flex: 1; overflow: auto; min-width: 0; }
+.head { padding: 14px 20px; border-bottom: 1px solid var(--line); background: var(--panel); }
+.head h2 { margin: 0 0 6px; font-size: 18px; }
+.msgs { padding: 10px 20px 40px; max-width: 1000px; }
+.msg { margin: 10px 0; position: relative; }
+.msg .who { font-size: 12px; color: var(--muted); display: flex; gap: 8px; align-items: center; }
+.msg .who b { color: var(--text); }
+.msg .acts { visibility: hidden; display: inline-flex; gap: 4px; } .msg:hover .acts { visibility: visible; }
+.msg .acts button { font-size: 11px; padding: 0 6px; }
+.msg.user .body { background: var(--user); border-radius: 8px; padding: 6px 10px; }
+.msg.target { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 6px; }
+.tool { font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; margin: 3px 0; }
+.tool summary { cursor: pointer; color: var(--muted); list-style: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tool summary::before { content: "▸ "; } .tool[open] summary::before { content: "▾ "; }
+.tool summary b { color: var(--text); font-weight: 600; }
+.tool pre { background: var(--code); padding: 6px 10px; border-radius: 6px; white-space: pre-wrap; word-break: break-word; max-height: 400px; overflow: auto; margin: 4px 0 4px 14px; }
+.tool.err summary { color: var(--warn); }
+.think summary { cursor: pointer; color: var(--muted); font-style: italic; }
+.think .md { color: var(--muted); border-left: 3px solid var(--line); padding-left: 10px; }
+.boundary { text-align: center; color: var(--muted); font-size: 12px; margin: 18px 0; border-top: 1px dashed var(--line); padding-top: 6px; }
+.sub { margin: 4px 0 4px 14px; border-left: 3px solid var(--accent-soft); padding-left: 10px; }
+.empty { color: var(--muted); padding: 30px 18px; }
+table.kv { border-collapse: collapse; } table.kv td { padding: 4px 12px 4px 0; vertical-align: top; } table.kv td:first-child { color: var(--muted); }
+h3 { margin: 18px 0 8px; font-size: 15px; }
+kbd { font-family: ui-monospace, monospace; font-size: 11px; border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; }
+</style>
+</head>
+<body>
+<nav>
+  <div class="brand"><img src="/favicon.svg" alt=""> Claude Archive</div>
+  <a href="/" data-view="recent">Recent</a>
+  <a href="/?view=search" data-view="search">Search</a>
+  <a href="/?view=sessions" data-view="sessions">Sessions</a>
+  <a href="/?view=status" data-view="status">Status</a>
+  <div class="foot" id="foot"></div>
+</nav>
+<main id="main"></main>
+<script>
+"use strict";
+// ---------------------------------------------------------------- helpers
+const $ = (s, el = document) => el.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const marks = s => esc(s).replace(/\u0002/g, "<mark>").replace(/\u0003/g, "</mark>");
+const api = async (path, opts) => { const r = await fetch(path, opts); if (!r.ok) throw new Error(`${r.status} ${await r.text()}`); return r.json(); };
+const pad = n => String(n).padStart(2, "0");
+function when(ts) {
+  if (ts == null) return "";
+  const d = new Date(ts * 1000), now = new Date(), age = (now - d) / 1000;
+  const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  if (d.toDateString() === now.toDateString()) return age < 3600 ? `${Math.max(1, Math.round(age / 60))} min ago` : hm;
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hm}`;
+}
+const num = n => (n ?? 0).toLocaleString();
+const qs = o => new URLSearchParams(Object.entries(o).filter(([, v]) => v !== "" && v != null && v !== false)).toString();
+async function copy(text, btn) { await navigator.clipboard.writeText(text); if (btn) { const t = btn.textContent; btn.textContent = "copied"; setTimeout(() => btn.textContent = t, 900); } }
+const refUrl = (sid, uuid) => `${location.origin}/s/${sid}${uuid ? "/" + uuid : ""}`;
+
+// Minimal, safe markdown: everything is escaped first; only http(s) links are made.
+function md(src) {
+  const blocks = [], text = String(src ?? "");
+  let s = text.replace(/```([\w+-]*)\n?([\s\S]*?)(```|$)/g, (_, lang, code) => { blocks.push(`<pre><code>${esc(code.replace(/\n$/, ""))}</code></pre>`); return `\u0000${blocks.length - 1}\u0000`; });
+  s = esc(s);
+  const inline = t => t
+    .replace(/`([^`\n]+)`/g, (_, c) => `<code>${c}</code>`)
+    .replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>")
+    .replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,!?:;]|$)/g, "$1<i>$2</i>")
+    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
+    .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>')
+    .replace(/\u0002/g, "<mark>").replace(/\u0003/g, "</mark>");
+  const out = []; let list = null, para = [];
+  const flush = () => { if (para.length) { out.push(`<p>${inline(para.join("<br>"))}</p>`); para = []; } if (list) { out.push(`</${list}>`); list = null; } };
+  const lines = s.split("\n"), cells = l => l.trim().replace(/^\||\|$/g, "").split("|").map(c => inline(c.trim()));
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    let m;
+    if (/^\s*\|.*\|\s*$/.test(line) && /^\s*\|?[\s:|-]+\|?\s*$/.test(lines[i + 1] || "") && (lines[i + 1] || "").includes("-")) {
+      flush();
+      const rows = [`<tr>${cells(line).map(c => `<th>${c}</th>`).join("")}</tr>`];
+      for (i += 2; i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i]); i++) rows.push(`<tr>${cells(lines[i]).map(c => `<td>${c}</td>`).join("")}</tr>`);
+      i--; out.push(`<table>${rows.join("")}</table>`);
+    }
+    else if (/^\u0000\d+\u0000$/.test(line.trim())) { flush(); out.push(line.trim()); }
+    else if ((m = line.match(/^(#{1,4})\s+(.*)/))) { flush(); out.push(`<h${m[1].length + 1}>${inline(m[2])}</h${m[1].length + 1}>`); }
+    else if ((m = line.match(/^\s*([-*]|\d+\.)\s+(.*)/))) {
+      if (para.length) { out.push(`<p>${inline(para.join("<br>"))}</p>`); para = []; }
+      const kind = /\d/.test(m[1]) ? "ol" : "ul";
+      if (list !== kind) { if (list) out.push(`</${list}>`); out.push(`<${kind}>`); list = kind; }
+      out.push(`<li>${inline(m[2])}</li>`);
+    }
+    else if (!line.trim()) flush();
+    else { if (list) { out.push(`</${list}>`); list = null; } para.push(line); }
+  }
+  flush();
+  return out.join("").replace(/\u0000(\d+)\u0000/g, (_, i) => blocks[+i]);
+}
+
+// ---------------------------------------------------------------- routing
+const main = $("#main");
+let stream = null, cursorIndex = -1;
+function go(url, replace) { replace ? history.replaceState(null, "", url) : history.pushState(null, "", url); route(); }
+window.addEventListener("popstate", route);
+document.addEventListener("click", e => {
+  const a = e.target.closest("a[href]");
+  if (!a || a.target || e.metaKey || e.ctrlKey || e.shiftKey || a.origin !== location.origin) return;
+  if (a.pathname === "/" || a.pathname.startsWith("/s/")) { e.preventDefault(); go(a.pathname + a.search + a.hash); }
+});
+function route() {
+  if (stream) { stream.close(); stream = null; }
+  cursorIndex = -1;
+  const p = new URLSearchParams(location.search), path = location.pathname;
+  let view = p.get("view") || (p.get("q") ? "search" : "recent");
+  const m = path.match(/^\/s\/([^/]+)(?:\/([^/]+))?/);
+  if (m) view = "sessions";
+  for (const a of document.querySelectorAll("nav a")) a.classList.toggle("cur", a.dataset.view === view);
+  ({ recent: Recent, search: Search, sessions: Sessions, status: Status }[view] || Recent)(p, m);
+}
+
+// ---------------------------------------------------------------- Recent
+let projectsCache = null;
+const projects = async () => projectsCache ??= label(await api("/api/projects"));
+// Folder names repeat (many repos are called "repo"): label duplicates with their parent folder.
+function label(ps) {
+  const n = {}; for (const p of ps) n[p.display_name] = (n[p.display_name] || 0) + 1;
+  for (const p of ps) {
+    const parts = (p.cwd || p.encoded_dir).split(/[\\/]/).filter(Boolean);
+    p.label = n[p.display_name] > 1 && parts.length > 1 ? `${p.display_name} (${parts.at(-2)})` : p.display_name;
+  }
+  return ps;
+}
+async function projectOptions(sel) {
+  return `<option value="">All projects</option>` + (await projects()).map(p =>
+    `<option value="${esc(p.encoded_dir)}" ${p.encoded_dir === sel || p.display_name === sel ? "selected" : ""} title="${esc(p.cwd)}">${esc(p.label)}</option>`).join("");
+}
+function turnCard(t) {
+  const tools = t.tool_calls ? `<a href="#" class="more" data-tools="${t.id}">ran ${t.tool_calls} tool${t.tool_calls === 1 ? "" : "s"}</a>` : "";
+  const state = t.ended === "pending" ? `<span class="badge warn">no reply yet</span>` : t.ended === "interrupted" ? `<span class="badge">interrupted</span>` : "";
+  const reply = t.reply_text ? `<div class="md clamp r">${md(t.reply_text)}</div>` : "";
+  return `<div class="card" data-session="${esc(t.session_id)}" data-prompt="${esc(t.prompt_uuid)}" data-uuid="${esc(t.reply_uuid || t.prompt_uuid)}">
+    <div class="meta"><b>${esc(t.project)}</b> <a href="/s/${esc(t.session_id)}/${esc(t.prompt_uuid)}">${esc(t.title)}</a>
+      <span>${when(t.prompt_ts)}</span> ${t.live ? `<span class="badge live">live</span>` : ""}
+      ${t.session_kind === "subagent" ? `<span class="badge">subagent</span>` : ""} ${t.source_deleted_at ? `<span class="badge">only in archive</span>` : ""} ${state}</div>
+    <div class="prompt clamp p">${esc(t.prompt_text)}</div>
+    ${reply}
+    <div class="meta">${tools} <span class="toollist"></span> <a href="/s/${esc(t.session_id)}/${esc(t.reply_uuid || t.prompt_uuid)}">open in session</a>
+      <a href="#" class="more expand" hidden>show all</a></div>
+  </div>`;
+}
+function wireCards(root) {
+  for (const c of root.querySelectorAll(".card:not([data-wired])")) {
+    c.dataset.wired = 1;
+    const clamps = [...c.querySelectorAll(".clamp")], exp = $(".expand", c);
+    if (clamps.some(x => x.scrollHeight > x.clientHeight + 2)) exp.hidden = false;
+    exp.onclick = e => { e.preventDefault(); clamps.forEach(x => x.classList.remove("clamp")); exp.hidden = true; };
+    const tl = $("[data-tools]", c);
+    if (tl) tl.onclick = async e => {
+      e.preventDefault();
+      const box = $(".toollist", c);
+      if (box.innerHTML) { box.innerHTML = ""; return; }
+      const rows = await api(`/api/turn/${tl.dataset.tools}/tools`);
+      box.innerHTML = `<div class="tool">${rows.map(r => `<div>${esc(r.text)}</div>`).join("")}</div>`;
+    };
+  }
+}
+async function Recent(p) {
+  const st = { project: p.get("project") || "", since: p.get("since") || "", q: p.get("q") || "", live_only: p.get("live") === "1",
+               group: p.get("group") || "", subagents: p.get("subagents") === "1" };
+  main.innerHTML = `<div class="view" id="rv"><div class="bar">
+      <input type="search" id="rq" placeholder="Filter prompts and replies (FTS)" value="${esc(st.q)}">
+      <select id="rp">${await projectOptions(st.project)}</select>
+      ${["today", "24h", "7d", ""].map(s => `<button data-since="${s}" class="${st.since === s ? "on" : ""}">${s || "all"}</button>`).join("")}
+      <button id="rl" class="${st.live_only ? "on" : ""}">live only</button>
+      <button id="rg" class="${st.group ? "on" : ""}" title="One card per session: what is each session doing?">latest per session</button>
+      <button id="rs" class="${st.subagents ? "on" : ""}">subagents</button>
+    </div><div class="list" id="rl2"></div></div>`;
+  const set = (k, v) => go("/?" + qs({ ...{ project: st.project, since: st.since, q: st.q, live: st.live_only ? 1 : "", group: st.group, subagents: st.subagents ? 1 : "" }, [k]: v }), true);
+  $("#rq").onkeydown = e => { if (e.key === "Enter") set("q", e.target.value); };
+  $("#rp").onchange = e => set("project", e.target.value);
+  for (const b of main.querySelectorAll("[data-since]")) b.onclick = () => set("since", b.dataset.since);
+  $("#rl").onclick = () => set("live", st.live_only ? "" : 1);
+  $("#rg").onclick = () => set("group", st.group ? "" : "session");
+  $("#rs").onclick = () => set("subagents", st.subagents ? "" : 1);
+
+  const list = $("#rl2"), view = $("#rv");
+  const params = { q: st.q, project: st.project, since: st.since, live_only: st.live_only, group: st.group, subagents: st.subagents, limit: 50 };
+  const rows = await api("/api/recent?" + qs(params));
+  let oldest = rows.at(-1)?.prompt_ts;
+  list.innerHTML = rows.length ? rows.map(turnCard).join("") : `<div class="empty">No turns${st.since ? " in this period" : ""}.</div>`;
+  wireCards(list);
+  // Older pages as you scroll.
+  let loading = false;
+  view.onscroll = async () => {
+    if (loading || !oldest || st.group || view.scrollTop + view.clientHeight < view.scrollHeight - 400) return;
+    loading = true;
+    const more = await api("/api/recent?" + qs({ ...params, before: oldest }));
+    oldest = more.at(-1)?.prompt_ts;
+    list.insertAdjacentHTML("beforeend", more.map(turnCard).join("")); wireCards(list);
+    loading = !more.length;
+  };
+  // Live updates: replace cards that changed; new ones wait behind a pill unless you are at the top.
+  let pending = [];
+  stream = new EventSource("/api/recent/stream?" + qs({ q: st.q, project: st.project, live_only: st.live_only, subagents: st.subagents }));
+  stream.addEventListener("turns", e => {
+    for (const t of JSON.parse(e.data)) {
+      const old = list.querySelector(`.card[data-session="${CSS.escape(t.session_id)}"][data-prompt="${CSS.escape(t.prompt_uuid)}"]`);
+      if (old) { old.outerHTML = turnCard(t); continue; }
+      if (st.group) list.querySelector(`.card[data-session="${CSS.escape(t.session_id)}"]`)?.remove();
+      pending.push(t);
+    }
+    wireCards(list);
+    if (!pending.length) return;
+    if (view.scrollTop < 40) { flushNew(); return; }
+    let pill = $(".pill");
+    if (!pill) { pill = document.createElement("button"); pill.className = "pill"; document.body.append(pill); pill.onclick = () => { flushNew(); view.scrollTop = 0; }; }
+    pill.textContent = `${pending.length} new`;
+  });
+  function flushNew() {
+    $(".pill")?.remove();
+    $(".empty", list)?.remove();
+    list.insertAdjacentHTML("afterbegin", pending.sort((a, b) => b.prompt_ts - a.prompt_ts).map(turnCard).join(""));
+    pending = []; wireCards(list);
+  }
+}
+
+// ---------------------------------------------------------------- Search
+async function Search(p) {
+  const f = Object.fromEntries(["q", "project", "role", "kind", "from", "to", "branch", "model", "sort"].map(k => [k, p.get(k) || ""]));
+  const flags = { thinking: p.get("thinking") === "true", meta: p.get("meta") === "true", subagents: p.get("subagents") !== "false" };
+  main.innerHTML = `<div class="view"><div class="bar">
+      <input type="search" id="sq" placeholder='Search everything: words, "exact phrase", a OR b, prefix*' value="${esc(f.q)}">
+      <select id="sp">${await projectOptions(f.project)}</select>
+      <select id="sr">${["", "user", "assistant", "system"].map(r => `<option value="${r}" ${f.role === r ? "selected" : ""}>${r || "any role"}</option>`).join("")}</select>
+      <select id="sk">${["", "text", "tool_use", "tool_result", "thinking", "compact"].map(r => `<option value="${r}" ${f.kind === r ? "selected" : ""}>${r || "any kind"}</option>`).join("")}</select>
+      <input type="date" id="sf" value="${esc(f.from)}" title="from"> <input type="date" id="st" value="${esc(f.to)}" title="to">
+      <button data-flag="thinking" class="${flags.thinking ? "on" : ""}">thinking</button>
+      <button data-flag="meta" class="${flags.meta ? "on" : ""}">meta</button>
+      <button data-flag="subagents" class="${flags.subagents ? "on" : ""}">subagents</button>
+      <button id="ss" class="${f.sort === "recent" ? "on" : ""}">newest first</button>
+    </div><div class="list" id="sl"></div></div>`;
+  const run = (patch = {}) => {
+    const v = { ...f, q: $("#sq").value, project: $("#sp").value, role: $("#sr").value, kind: $("#sk").value, from: $("#sf").value, to: $("#st").value,
+                thinking: flags.thinking ? "true" : "", meta: flags.meta ? "true" : "", subagents: flags.subagents ? "" : "false", ...patch };
+    go("/?" + qs({ view: "search", ...v }), true);
+  };
+  $("#sq").onkeydown = e => { if (e.key === "Enter") run(); };
+  for (const id of ["#sp", "#sr", "#sk", "#sf", "#st"]) $(id).onchange = () => run();
+  for (const b of main.querySelectorAll("[data-flag]")) b.onclick = () => { flags[b.dataset.flag] = !flags[b.dataset.flag]; run(); };
+  $("#ss").onclick = () => run({ sort: f.sort === "recent" ? "" : "recent" });
+  $("#sq").focus();
+  const list = $("#sl");
+  if (!f.q && !f.project && !f.from) { list.innerHTML = `<div class="empty">Type a query and press Enter. Press <kbd>/</kbd> anywhere to search.</div>`; return; }
+  try {
+    const hits = await api("/api/search?" + qs({ ...f, thinking: flags.thinking, meta: flags.meta, subagents: flags.subagents ? "" : "false", limit: 100 }));
+    list.innerHTML = hits.length ? hits.map(h => `<div class="card" data-session="${esc(h.session_id)}" data-uuid="${esc(h.uuid)}">
+        <div class="meta"><b>${esc(h.project)}</b> <a href="/s/${esc(h.session_id)}/${esc(h.uuid)}">${esc(h.title)}</a> <span>${when(h.ts)}</span>
+          <span class="badge">${esc(h.kind === "tool_use" ? "tool" : h.role + " · " + h.kind)}</span>
+          ${h.session_kind === "subagent" ? `<span class="badge">subagent</span>` : ""} ${h.source_deleted_at ? `<span class="badge">only in archive</span>` : ""}
+          <button class="copyref" data-ref="${esc(h.ref)}">copy ref</button></div>
+        <div style="margin-top:6px;white-space:pre-wrap;word-break:break-word">${marks(h.snippet)}</div></div>`).join("")
+      : `<div class="empty">No matches.</div>`;
+    for (const b of list.querySelectorAll(".copyref")) b.onclick = () => copy(b.dataset.ref, b);
+  } catch (e) { list.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+}
+
+// ---------------------------------------------------------------- Sessions and the transcript viewer
+async function Sessions(p, m) {
+  const project = p.get("project") || "", q = p.get("q") || "";
+  main.innerHTML = `<div class="cols">
+    <div class="side" id="pl"></div>
+    <div class="sess"><div class="bar" style="padding:8px"><input type="search" id="fq" placeholder="Filter by title or id" value="${esc(q)}"></div><div id="sl"></div></div>
+    <div class="read" id="rd"><div class="empty">Pick a session.</div></div></div>`;
+  const ps = await projects();
+  $("#pl").innerHTML = `<div class="${project ? "" : "cur"}" data-p="">All projects <span class="n">${num(ps.reduce((a, x) => a + x.sessions, 0))}</span></div>` +
+    ps.map(x => `<div class="${x.encoded_dir === project ? "cur" : ""}" data-p="${esc(x.encoded_dir)}" title="${esc(x.cwd)}">${esc(x.label)} <span class="n">${x.sessions}</span></div>`).join("");
+  for (const d of main.querySelectorAll("[data-p]")) d.onclick = () => go("/?" + qs({ view: "sessions", project: d.dataset.p }));
+  $("#fq").onkeydown = e => { if (e.key === "Enter") go("/?" + qs({ view: "sessions", project, q: e.target.value }), true); };
+  const rows = await api("/api/sessions?" + qs({ project, q, limit: 300 }));
+  $("#sl").innerHTML = rows.map(s => `<div class="row" data-id="${esc(s.id)}"><div class="t">${esc(s.title)}</div>
+      <div class="meta"><span>${when(s.ended_at)}</span><b>${esc(s.project)}</b><span>${s.prompt_count} prompts</span>
+      ${s.source_deleted_at ? `<span class="badge">only in archive</span>` : ""}</div></div>`).join("") || `<div class="empty">No sessions.</div>`;
+  for (const r of main.querySelectorAll(".sess .row")) r.onclick = () => go(`/s/${r.dataset.id}`);
+  if (m) {
+    main.querySelector(`.sess .row[data-id="${CSS.escape(m[1])}"]`)?.classList.add("cur");
+    await openSession($("#rd"), m[1], m[2]);
+  }
+}
+
+const toolSummary = t => { const i = t.indexOf(": "); return i > 0 ? `<b>${esc(t.slice(0, i))}</b>${esc(t.slice(i))}` : `<b>${esc(t)}</b>`; };
+async function openSession(pane, id, target, offset) {
+  let data;
+  try { data = await api(`/api/session/${encodeURIComponent(id)}?` + qs({ limit: 1500, at: target, offset })); }
+  catch { pane.innerHTML = `<div class="empty">No archived session ${esc(id)}.</div>`; return; }
+  const s = data.session, models = JSON.parse(s.models || "[]"), prs = JSON.parse(s.prs || "[]");
+  pane.innerHTML = `<div class="head"><h2>${esc(s.title)}</h2>
+    <div class="meta"><b>${esc(s.project)}</b> ${s.git_branch ? `<span>branch ${esc(s.git_branch)}</span>` : ""} <span>${when(s.started_at)} to ${when(s.ended_at)}</span>
+      <span>${models.map(esc).join(", ")}</span> <span>Claude Code ${esc(s.cc_version || "?")}</span>
+      ${s.live ? `<span class="badge live">live</span>` : ""} ${s.source_deleted_at ? `<span class="badge">only in archive</span>` : ""}
+      ${s.kind === "subagent" ? `<span>subagent of <a href="/s/${esc(s.parent_session_id)}">parent</a></span>` : ""}</div>
+    <div class="meta" style="margin-top:4px"><span>${s.prompt_count} prompts · ${num(s.message_count)} records</span>
+      <span>tokens: ${num(s.input_tokens)} in · ${num(s.output_tokens)} out · ${num(s.cache_read_tokens)} cache read · ${num(s.cache_write_tokens)} cache write</span>
+      ${prs.map(u => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(u.replace(/^https:\/\/github.com\//, ""))}</a>`).join(" ")}
+      <button id="cref">copy ref</button> <a href="/raw/${esc(id)}" download>download raw</a> <code style="font-size:11px">${esc(id)}</code></div></div>
+    <div class="msgs" id="ms"></div>`;
+  $("#cref").onclick = e => copy(refUrl(id), e.target);
+  const ms = $("#ms");
+  if (data.offset > 0) ms.insertAdjacentHTML("beforeend", `<button id="earlier">Load earlier records (${data.offset} before)</button>`);
+  ms.insertAdjacentHTML("beforeend", renderMessages(data.messages, s.subagents || [], id, target));
+  if (data.offset + data.messages.length < data.total)
+    ms.insertAdjacentHTML("beforeend", `<button id="later">Load later records (${data.total - data.offset - data.messages.length} more)</button>`);
+  wireMessages(ms, id);
+  $("#earlier", ms)?.addEventListener("click", () => openSession(pane, id, null, Math.max(0, data.offset - 1500)));
+  $("#later", ms)?.addEventListener("click", () => openSession(pane, id, null, data.offset + data.messages.length));
+  if (target) { const t = ms.querySelector(".target"); if (t) t.scrollIntoView({ block: "center" }); }
+}
+function renderMessages(rows, subagents, sid, target) {
+  const results = new Map(rows.filter(r => r.kind === "tool_result" && r.tool_use_id).map(r => [r.tool_use_id, r]));
+  const subs = new Map(subagents.filter(x => x.parent_tool_use_id).map(x => [x.parent_tool_use_id, x]));
+  const out = []; let lastKey = null;
+  for (const r of rows) {
+    const tgt = r.uuid === target ? " target" : "";
+    const acts = `<span class="acts"><button data-copyref="${esc(refUrl(sid, r.uuid))}">copy ref</button><button data-copytext="${r.id}">copy text</button></span>`;
+    if (r.kind === "tool_result" && r.tool_use_id && rows.some(x => x.kind === "tool_use" && x.tool_use_id === r.tool_use_id)) continue; // shown under its call
+    if (r.kind === "tool_use") {
+      const res = results.get(r.tool_use_id), sub = subs.get(r.tool_use_id);
+      out.push(`<details class="tool${res?.is_error ? " err" : ""}${tgt}" data-uuid="${esc(r.uuid)}"><summary>${toolSummary(r.text)}</summary>
+        ${res ? `<pre>${esc(res.text)}</pre>` : `<pre>(no result recorded)</pre>`}</details>`);
+      if (sub) out.push(`<div class="sub"><a href="#" data-sub="${esc(sub.id)}">▸ subagent: ${esc(sub.title)}</a> <span class="meta">${num(sub.message_count)} records</span><div></div></div>`);
+      lastKey = null; continue;
+    }
+    if (r.kind === "compact_boundary") { out.push(`<div class="boundary${tgt}">${esc(r.text)}</div>`); lastKey = null; continue; }
+    if (r.kind === "thinking") { out.push(`<details class="think${tgt}"><summary>thinking</summary><div class="md">${md(r.text)}</div></details>`); continue; }
+    const who = r.kind === "compact" ? "Compaction summary (written by the model)" : r.kind === "tool_result" ? "Tool result"
+      : r.role === "user" ? (r.is_meta ? "User (meta)" : "You") : r.role === "assistant" ? "Claude" : "System";
+    const key = r.uuid + who;
+    const body = r.kind === "tool_result" ? `<pre>${esc(r.text)}</pre>` : r.kind === "compact" || r.is_meta || r.role === "system"
+      ? `<details><summary class="meta">${esc(r.text.split("\n")[0].slice(0, 140))}</summary><div class="md">${md(r.text)}</div></details>` : `<div class="md">${md(r.text)}</div>`;
+    out.push(`<div class="msg ${r.role === "user" && !r.is_meta && r.kind === "text" ? "user" : ""}${tgt}" data-uuid="${esc(r.uuid)}" data-id="${r.id}">
+      ${key !== lastKey ? `<div class="who"><b>${esc(who)}</b> <span>${when(r.ts)}</span> ${acts}</div>` : ""}<div class="body">${body}</div></div>`);
+    lastKey = key;
+  }
+  window.__rows = Object.assign(window.__rows || {}, Object.fromEntries(rows.map(r => [r.id, r.text])));
+  return out.join("") || `<div class="empty">Nothing indexed in this session yet.</div>`;
+}
+function wireMessages(root, sid) {
+  root.onclick = async e => {
+    const b = e.target.closest("button[data-copyref],button[data-copytext],a[data-sub]");
+    if (!b) return;
+    if (b.dataset.copyref) return copy(b.dataset.copyref, b);
+    if (b.dataset.copytext) return copy(window.__rows[b.dataset.copytext] ?? "", b);
+    e.preventDefault();
+    const box = b.parentElement.querySelector("div");
+    if (box.innerHTML) { box.innerHTML = ""; b.textContent = b.textContent.replace("▾", "▸"); return; }
+    const d = await api(`/api/session/${encodeURIComponent(b.dataset.sub)}?limit=1500`);
+    box.innerHTML = renderMessages(d.messages, d.session.subagents || [], b.dataset.sub) +
+      `<div class="meta"><a href="/s/${esc(b.dataset.sub)}">open the subagent on its own</a></div>`;
+    b.textContent = b.textContent.replace("▸", "▾");
+  };
+}
+
+// ---------------------------------------------------------------- Status
+async function Status() {
+  const s = await api("/api/status"), last = s.last_scan || {};
+  const mb = b => b == null ? "?" : `${(b / 1048576).toFixed(1)} MB`;
+  main.innerHTML = `<div class="view"><div class="list">
+    <h3>Archive</h3><table class="kv">
+      <tr><td>Claude root</td><td><code>${esc(s.claude_root)}</code></td></tr>
+      <tr><td>Data dir</td><td><code>${esc(s.data_dir)}</code></td></tr>
+      <tr><td>Last scan</td><td>${when(last.finished ?? last.started)} · ${num(last.changed)} of ${num(last.files)} files changed${s.scanning ? " · scanning now" : ""}${s.scan_error ? ` · <b>error:</b> ${esc(s.scan_error)}` : ""}</td></tr>
+      <tr><td>Files tracked</td><td>${num(s.files_tracked)} · mirror ${mb(last.mirror_bytes)}</td></tr>
+      <tr><td>Sessions archived</td><td>${num(s.sessions_archived)} · <b>${num(s.sessions_only_in_archive)}</b> only in the archive (Claude Code deleted the source)</td></tr>
+      <tr><td>Coverage floor</td><td>${s.coverage_floor ? when(Date.parse(s.coverage_floor) / 1000) : "none yet"} (Claude Code keeps ${s.cleanup_period_days} days)</td></tr>
+      <tr><td>Raw mirror contract</td><td>version ${s.contract_version}</td></tr>
+    </table>
+    <h3>Index</h3><table class="kv">
+      <tr><td>Sessions</td><td>${num(s.index.sessions)} main · ${num(s.index.subagents)} subagents</td></tr>
+      <tr><td>Messages</td><td>${num(s.index.messages)}</td></tr>
+      <tr><td>History prompts</td><td>${num(s.index.prompts)} (${num(s.index.prompts_without_transcript)} sessions known only from history)</td></tr>
+      <tr><td>Not yet indexed</td><td>${num(s.index.lag_bytes)} bytes${s.indexing ? " · indexing now" : ""}${s.reindexing ? " · reindexing" : ""}</td></tr>
+      <tr><td>Parse errors</td><td>${num(s.parse_error_count)}</td></tr>
+    </table>
+    ${s.parse_errors.length ? `<h3>Recent parse errors</h3><table class="kv">${s.parse_errors.map(e => `<tr><td>${when(e.created)}</td><td><code>${esc(e.path)}</code> at byte ${e.offset}: ${esc(e.error)}</td></tr>`).join("")}</table>` : ""}
+    ${s.unknown_record_types.length ? `<h3>Record types the parser does not know</h3><table class="kv">${s.unknown_record_types.map(t => `<tr><td>${esc(t.type)}</td><td>${num(t.count)} lines, last from Claude Code ${esc(t.last_version || "?")}</td></tr>`).join("")}</table>` : ""}
+    <h3>Claude Code versions seen</h3><table class="kv">${s.claude_code_versions.map(v => `<tr><td>${esc(v.version)}</td><td>${v.sessions} sessions, last ${when(v.last_seen)}</td></tr>`).join("")}</table>
+    <p><button id="rescan">Scan now</button> <button id="reindex">Rebuild the index</button></p>
+  </div></div>`;
+  $("#rescan").onclick = async () => { await fetch("/api/rescan", { method: "POST" }); setTimeout(Status, 1500); };
+  $("#reindex").onclick = async () => { if (confirm("Re-read every transcript from the mirror?")) { await fetch("/api/reindex", { method: "POST" }); setTimeout(Status, 1500); } };
+}
+
+// ---------------------------------------------------------------- keyboard and footer
+document.addEventListener("keydown", e => {
+  if (e.target.matches("input, select, textarea") || e.metaKey || e.ctrlKey || e.altKey) {
+    if (e.key === "Escape") e.target.blur();
+    return;
+  }
+  if (e.key === "/") { e.preventDefault(); const box = $(".bar input[type=search]"); box ? box.focus() : go("/?view=search"); return; }
+  const cards = [...main.querySelectorAll(".card, .sess .row")];
+  if (!cards.length) return;
+  if (e.key === "j" || e.key === "k") {
+    cursorIndex = Math.max(0, Math.min(cards.length - 1, cursorIndex + (e.key === "j" ? 1 : -1)));
+    cards.forEach((c, i) => c.classList.toggle("sel", i === cursorIndex));
+    cards[cursorIndex].scrollIntoView({ block: "nearest" });
+  } else if (e.key === "Enter" && cursorIndex >= 0) {
+    const c = cards[cursorIndex];
+    go(c.dataset.id ? `/s/${c.dataset.id}` : `/s/${c.dataset.session}/${c.dataset.uuid}`);
+  }
+});
+async function foot() {
+  try { const s = await api("/api/status"); $("#foot").textContent = `${num(s.index.sessions)} sessions · scanned ${when(s.last_scan?.finished)}`; } catch { }
+}
+foot(); setInterval(foot, 60000);
+route();
+</script>
+</body>
+</html>

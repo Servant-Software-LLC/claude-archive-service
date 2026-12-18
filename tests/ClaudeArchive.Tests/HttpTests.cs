@@ -110,10 +110,11 @@ public class HttpTests : IClassFixture<AppFactory>
     {
         var c = await Indexed();
         var sessions = await c.GetFromJsonAsync<JsonElement>("/api/sessions");
-        var s = Assert.Single(sessions.EnumerateArray());
+        var s = sessions.EnumerateArray().Single(x => x.GetProperty("id").GetString() == Fixtures.Session);
         Assert.Equal("Widget log rotation", s.GetProperty("title").GetString());
         var updated = s.GetProperty("updated_at").GetDouble();
-        Assert.Empty((await c.GetFromJsonAsync<JsonElement>($"/api/sessions?changed_since={updated.ToString(System.Globalization.CultureInfo.InvariantCulture)}")).EnumerateArray());
+        Assert.DoesNotContain((await c.GetFromJsonAsync<JsonElement>($"/api/sessions?changed_since={updated.ToString(System.Globalization.CultureInfo.InvariantCulture)}")).EnumerateArray(),
+            x => x.GetProperty("id").GetString() == Fixtures.Session);
         Assert.Single((await c.GetFromJsonAsync<JsonElement>("/api/projects")).EnumerateArray());
         var one = await c.GetFromJsonAsync<JsonElement>($"/api/session/{Fixtures.Session}?condensed=true");
         Assert.True(one.GetProperty("messages").GetArrayLength() > 0);
@@ -169,5 +170,58 @@ public class HttpTests : IClassFixture<AppFactory>
         var st = await c.GetFromJsonAsync<JsonElement>("/api/status");
         Assert.Contains(st.GetProperty("unknown_record_types").EnumerateArray(), t => t.GetProperty("type").GetString() == "hyperdrive-state");
         Assert.True(st.GetProperty("parse_error_count").GetInt64() >= 1);
+    }
+
+    [Fact]
+    public async Task Recent_lists_turns_with_refs_and_the_tools_they_ran()
+    {
+        var c = await Indexed();
+        var turns = await c.GetFromJsonAsync<JsonElement>("/api/recent");
+        var t = turns.EnumerateArray().Single(x => x.GetProperty("prompt_uuid").GetString() == "u-prompt");
+        Assert.Equal("reply", t.GetProperty("ended").GetString());
+        Assert.Contains("cron job", t.GetProperty("reply_text").GetString());
+        Assert.EndsWith("/a-text", t.GetProperty("reply_ref").GetString());
+        var tools = await c.GetFromJsonAsync<JsonElement>($"/api/turn/{t.GetProperty("id").GetInt64()}/tools");
+        Assert.Equal("Bash: logrotate -f /etc/widget.conf", tools[0].GetProperty("text").GetString());
+        var latest = await c.GetFromJsonAsync<JsonElement>("/api/recent?group=session");
+        Assert.Single(latest.EnumerateArray(), x => x.GetProperty("session_id").GetString() == Fixtures.Session);
+    }
+
+    [Fact]
+    public async Task Recent_stream_pushes_new_turns()
+    {
+        var c = await Indexed();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var res = await c.GetAsync("/api/recent/stream", HttpCompletionOption.ResponseHeadersRead, cts.Token);
+        Assert.Equal("text/event-stream", res.Content.Headers.ContentType?.MediaType);
+        using var reader = new StreamReader(await res.Content.ReadAsStreamAsync(cts.Token));
+        Assert.Equal(": connected", await reader.ReadLineAsync(cts.Token));
+
+        _app.Env.Write(TestEnv.SessionRel("dddddddd-0000-0000-0000-000000000004"),
+            Fixtures.Line("user-prompt").Replace("u-prompt", "u-new").Replace("How do I rotate the widget logs?", "And the gadget logs?"));
+        await c.PostAsync("/api/rescan", null, cts.Token);
+        string? line;
+        while ((line = await reader.ReadLineAsync(cts.Token)) != null && !line.StartsWith("data: ")) { }
+        Assert.Contains("And the gadget logs?", line);
+    }
+
+    [Fact]
+    public async Task The_dashboard_and_its_icon_are_served()
+    {
+        var c = _app.CreateClient();
+        var html = await c.GetStringAsync("/");
+        Assert.Contains("<title>Claude Archive</title>", html);
+        Assert.Contains("/api/recent/stream", html);
+        var icon = await c.GetAsync("/favicon.svg");
+        Assert.Equal("image/svg+xml", icon.Content.Headers.ContentType?.MediaType);
+    }
+
+    [Fact]
+    public async Task A_session_page_can_open_at_a_message()
+    {
+        var c = await Indexed();
+        var page = await c.GetFromJsonAsync<JsonElement>($"/api/session/{Fixtures.Session}?at=a-text&limit=5");
+        Assert.Contains(page.GetProperty("messages").EnumerateArray(), m => m.GetProperty("uuid").GetString() == "a-text");
+        Assert.True(page.GetProperty("offset").GetInt32() >= 0);
     }
 }

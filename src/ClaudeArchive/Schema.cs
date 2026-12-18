@@ -84,12 +84,32 @@ static class Schema
         CREATE TABLE IF NOT EXISTS ingested(path TEXT PRIMARY KEY, offset INTEGER NOT NULL, rewrites INTEGER NOT NULL, session_id TEXT);
         CREATE TABLE IF NOT EXISTS parse_errors(id INTEGER PRIMARY KEY, path TEXT NOT NULL, offset INTEGER, error TEXT, created REAL NOT NULL);
         CREATE TABLE IF NOT EXISTS record_types(type TEXT PRIMARY KEY, count INTEGER NOT NULL, unknown INTEGER NOT NULL, last_version TEXT);
+
+        -- The Recent feed: one row per turn (a typed prompt and Claude's final text reply), rebuilt per changed session.
+        CREATE TABLE IF NOT EXISTS turns(
+          id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, prompt_uuid TEXT NOT NULL, prompt_ts REAL, prompt_text TEXT NOT NULL,
+          prompt_offset INTEGER NOT NULL, end_offset INTEGER,  -- the turn's records: raw_offset in [prompt_offset, end_offset)
+          reply_uuid TEXT, reply_ts REAL, reply_text TEXT,
+          tool_calls INTEGER NOT NULL DEFAULT 0,
+          ended TEXT NOT NULL,                 -- reply | interrupted | pending
+          UNIQUE(session_id, prompt_uuid));
+        CREATE INDEX IF NOT EXISTS ix_turns_ts ON turns(prompt_ts);
+        CREATE INDEX IF NOT EXISTS ix_turns_session ON turns(session_id, prompt_ts);
+        CREATE VIRTUAL TABLE IF NOT EXISTS turns_fts USING fts5(
+          prompt_text, reply_text, content='turns', content_rowid='id', tokenize='porter unicode61');
+        CREATE TRIGGER IF NOT EXISTS turns_ai AFTER INSERT ON turns BEGIN
+          INSERT INTO turns_fts(rowid, prompt_text, reply_text) VALUES (new.id, new.prompt_text, new.reply_text);
+        END;
+        CREATE TRIGGER IF NOT EXISTS turns_ad AFTER DELETE ON turns BEGIN
+          INSERT INTO turns_fts(turns_fts, rowid, prompt_text, reply_text) VALUES ('delete', old.id, old.prompt_text, old.reply_text);
+        END;
         """;
 
     /// <summary>Columns added after a table first shipped. CREATE TABLE IF NOT EXISTS does not add them to an old database.</summary>
     static readonly (string Table, string Column, string Ddl)[] AddedColumns =
     [
         ("files_seen", "rewrites", "INTEGER NOT NULL DEFAULT 0"),
+        ("sessions", "parent_tool_use_id", "TEXT"),  // the Task/Agent tool call that started a subagent
     ];
 
     public static void Migrate(SqliteConnection c)
@@ -97,8 +117,12 @@ static class Schema
         foreach (var (table, column, ddl) in AddedColumns)
         {
             using var info = c.CreateCommand();
-            info.CommandText = $"SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = '{column}'";
-            if (Convert.ToInt64(info.ExecuteScalar()) > 0) continue;
+            info.CommandText = $"SELECT (SELECT COUNT(*) FROM pragma_table_info('{table}')), (SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = '{column}')";
+            using (var r = info.ExecuteReader())
+            {
+                r.Read();
+                if (r.GetInt64(0) == 0 || r.GetInt64(1) > 0) continue; // no table yet (CREATE TABLE will add it), or already there
+            }
             using var alter = c.CreateCommand();
             alter.CommandText = $"ALTER TABLE {table} ADD COLUMN {column} {ddl}";
             alter.ExecuteNonQuery();

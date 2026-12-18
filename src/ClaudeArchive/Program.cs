@@ -11,9 +11,20 @@ var staleTail = TimeSpan.FromMinutes(builder.Configuration.GetValue("Archive:Sta
 builder.Services.AddSingleton(paths);
 builder.Services.AddSingleton(db);
 builder.Services.AddSingleton(sp => new Mirror(paths, db, staleTail, sp.GetRequiredService<ILogger<Mirror>>()));
-builder.Services.AddSingleton(sp => new Indexer(paths, db, sp.GetRequiredService<ILogger<Indexer>>())
+builder.Services.AddSingleton<Turns>();
+builder.Services.AddSingleton(sp =>
 {
-    IndexThinking = builder.Configuration.GetValue("Archive:IndexThinking", true),
+    var indexer = new Indexer(paths, db, sp.GetRequiredService<ILogger<Indexer>>())
+    {
+        IndexThinking = builder.Configuration.GetValue("Archive:IndexThinking", true),
+    };
+    var turns = sp.GetRequiredService<Turns>();
+    indexer.SessionsChanged += sessions => turns.Rebuild(sessions);
+    indexer.ClearDerived += turns.Clear;
+    // A database indexed before turns existed: build them once.
+    if (db.Count("SELECT COUNT(*) FROM turns") == 0)
+        turns.Rebuild(db.Query("SELECT id FROM sessions").Select(r => (string)r["id"]!));
+    return indexer;
 });
 builder.Services.AddSingleton<Markdown>();
 builder.Services.AddSingleton<LiveSessions>();

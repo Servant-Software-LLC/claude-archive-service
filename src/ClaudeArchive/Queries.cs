@@ -107,7 +107,7 @@ sealed partial class Db
     public const string SessionCols = """
         s.id, s.kind, s.title, s.parent_session_id, s.agent_type, s.first_prompt, s.last_prompt, s.cwd, s.git_branch,
         s.cc_version, s.entrypoint, s.models, s.prs, s.started_at, s.ended_at, s.message_count, s.prompt_count,
-        s.input_tokens, s.output_tokens, s.cache_read_tokens, s.cache_write_tokens, s.source_deleted_at, s.updated_at,
+        s.input_tokens, s.output_tokens, s.cache_read_tokens, s.cache_write_tokens, s.source_deleted_at, s.updated_at, s.parent_tool_use_id,
         p.display_name AS project, p.encoded_dir
         """;
 
@@ -192,6 +192,7 @@ sealed partial class Db
         foreach (var sql in new[]
                  {
                      "DELETE FROM messages WHERE session_id = $s OR session_id IN (SELECT id FROM sessions WHERE parent_session_id = $s)",
+                     "DELETE FROM turns WHERE session_id = $s OR session_id IN (SELECT id FROM sessions WHERE parent_session_id = $s)",
                      "DELETE FROM ingested WHERE session_id = $s OR session_id IN (SELECT id FROM sessions WHERE parent_session_id = $s)",
                      "DELETE FROM sessions WHERE id = $s OR parent_session_id = $s",
                  })

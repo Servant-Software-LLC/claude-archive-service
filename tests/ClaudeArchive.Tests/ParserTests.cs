@@ -151,4 +151,12 @@ public class ParserTests
         foreach (var f in Directory.GetFiles(Fixtures.Dir, "*.jsonl"))
             _ = Parser.Parse(File.ReadAllBytes(f).AsSpan().TrimEnd((byte)'\n'));
     }
+
+    [Fact]
+    public void A_subagent_handback_is_indexed_as_its_reply()
+    {
+        var l = P("assistant-subagent-handback");
+        Assert.Equal(["tool_use", "text"], l.Blocks.Select(b => b.Kind));
+        Assert.Equal("The log config is in /etc/widget.conf.", l.Blocks[1].Text);
+    }
 }

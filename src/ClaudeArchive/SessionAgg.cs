@@ -8,7 +8,7 @@ sealed class SessionAgg
 {
     public required string Id;
     public string Kind = "main";
-    public string? ParentId, AgentId, AgentType, AgentDescription;
+    public string? ParentId, AgentId, AgentType, AgentDescription, ParentToolUseId;
     public long? ProjectId;
     public string? CustomTitle, AiTitle, AgentName, FirstPrompt, LastPrompt, FirstCwd, Cwd, GitBranch, Version, Entrypoint, LastMessageId;
     public SortedSet<string> Models = new(StringComparer.Ordinal);
@@ -74,7 +74,7 @@ sealed class SessionAgg
         return new SessionAgg
         {
             Id = id, Kind = (string)r["kind"]!, ParentId = r["parent_session_id"] as string, AgentId = r["agent_id"] as string,
-            AgentType = r["agent_type"] as string, ProjectId = r["project_id"] as long?,
+            AgentType = r["agent_type"] as string, ParentToolUseId = r["parent_tool_use_id"] as string, ProjectId = r["project_id"] as long?,
             CustomTitle = r["custom_title"] as string, AiTitle = r["ai_title"] as string, AgentName = r["agent_name"] as string,
             FirstPrompt = r["first_prompt"] as string, LastPrompt = r["last_prompt"] as string, Cwd = r["cwd"] as string,
             FirstCwd = r["cwd"] as string, GitBranch = r["git_branch"] as string, Version = r["cc_version"] as string,
@@ -95,19 +95,19 @@ sealed class SessionAgg
             INSERT INTO sessions(id, project_id, parent_session_id, agent_id, kind, title, custom_title, ai_title, agent_name, agent_type,
               first_prompt, last_prompt, cwd, git_branch, cc_version, entrypoint, models, prs, started_at, ended_at,
               message_count, prompt_count, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, last_message_id,
-              raw_path, updated_at)
-            VALUES($id,$pid,$par,$aid,$k,$t,$ct,$at,$an,$aty,$fp,$lp,$cwd,$gb,$v,$ep,$m,$prs,$sa,$ea,$mc,$pc,$in,$out,$cr,$cw,$lm,$rp,$ua)
+              raw_path, updated_at, parent_tool_use_id)
+            VALUES($id,$pid,$par,$aid,$k,$t,$ct,$at,$an,$aty,$fp,$lp,$cwd,$gb,$v,$ep,$m,$prs,$sa,$ea,$mc,$pc,$in,$out,$cr,$cw,$lm,$rp,$ua,$ptu)
             ON CONFLICT(id) DO UPDATE SET project_id=$pid, parent_session_id=$par, agent_id=$aid, kind=$k, title=$t, custom_title=$ct,
               ai_title=$at, agent_name=$an, agent_type=$aty, first_prompt=$fp, last_prompt=$lp, cwd=$cwd, git_branch=$gb,
               cc_version=$v, entrypoint=$ep, models=$m, prs=$prs, started_at=$sa, ended_at=$ea, message_count=$mc,
               prompt_count=$pc, input_tokens=$in, output_tokens=$out, cache_read_tokens=$cr, cache_write_tokens=$cw,
-              last_message_id=$lm, raw_path=$rp, updated_at=$ua
+              last_message_id=$lm, raw_path=$rp, updated_at=$ua, parent_tool_use_id=$ptu
             """, [("$id", Id), ("$pid", ProjectId), ("$par", ParentId), ("$aid", AgentId), ("$k", Kind), ("$t", Redact.Text(Title)),
             ("$ct", CustomTitle), ("$at", AiTitle), ("$an", AgentName), ("$aty", AgentType), ("$fp", FirstPrompt), ("$lp", LastPrompt),
             ("$cwd", Cwd), ("$gb", GitBranch), ("$v", Version), ("$ep", Entrypoint), ("$m", JsonSerializer.Serialize(Models)),
             ("$prs", JsonSerializer.Serialize(Prs)), ("$sa", StartedAt), ("$ea", EndedAt), ("$mc", MessageCount), ("$pc", PromptCount),
             ("$in", Input), ("$out", Output), ("$cr", CacheRead), ("$cw", CacheWrite), ("$lm", LastMessageId), ("$rp", RawPath),
-            ("$ua", UpdatedAt)], tx);
+            ("$ua", UpdatedAt), ("$ptu", ParentToolUseId)], tx);
         cmd.ExecuteNonQuery();
     }
 }

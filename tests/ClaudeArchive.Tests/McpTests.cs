@@ -35,7 +35,7 @@ public class McpTests : IClassFixture<AppFactory>
     {
         await using var c = await Client();
         var tools = await c.ListToolsAsync();
-        Assert.Superset(new HashSet<string> { "get_status", "search_messages", "list_sessions", "list_projects", "read_session", "read_message", "search_prompts" },
+        Assert.Superset(new HashSet<string> { "get_status", "search_messages", "list_sessions", "list_projects", "read_session", "read_message", "search_prompts", "recent_activity" },
             tools.Select(t => t.Name).ToHashSet());
         var search = tools.Single(t => t.Name == "search_messages");
         Assert.Contains("FTS5", search.Description);
@@ -74,6 +74,15 @@ public class McpTests : IClassFixture<AppFactory>
         Assert.Contains("NOTE:", await Call(c, "search_messages", new() { ["query"] = "nonexistentword" }));
         Assert.Contains("Not a message ref", await Call(c, "read_message", new() { ["ref"] = "../../etc/passwd" }));
         Assert.Equal("No prompts.", await Call(c, "search_prompts", new() { ["query"] = "widget" }));
+    }
+
+    [Fact]
+    public async Task Recent_activity_shows_turns()
+    {
+        await using var c = await Client();
+        var text = await Call(c, "recent_activity", new() { ["since"] = "2020-01-01" });
+        Assert.Contains("prompt: How do I rotate the widget logs?", text);
+        Assert.Contains("1 tool calls", text);
     }
 
     [Theory]

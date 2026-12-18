@@ -137,6 +137,42 @@ static class ArchiveTools
         sb.AppendLine($"  ref: {Markdown.Ref(baseUrl, (string)h["session_id"]!, (string)h["uuid"]!)}");
     }
 
+    // ---------------------------------------------------------------- recent
+
+    [McpServerTool(Name = "recent_activity", ReadOnly = true), Description(
+        "What have my sessions been doing? The newest turns across all sessions, newest first. A turn is a prompt the user typed " +
+        "and Claude's final text reply (truncated), with the number of tool calls in between; (pending) means Claude is still " +
+        "working or has not replied, (interrupted) means the user moved on before a reply. " + RefFormat)]
+    public static string RecentActivity(Db db, IConfiguration cfg, LiveSessions live,
+        [Description("today, 24h, 7d, a number of hours like 3h, or a date (yyyy-MM-dd). Default 24h.")] string since = "24h",
+        [Description("Project folder name, full cwd, or encoded folder name.")] string? project = null,
+        [Description("FTS5 query over prompts and replies.")] string? query = null,
+        [Description("Only sessions open right now.")] bool live_only = false,
+        [Description("Only each session's latest turn: an overview of what every session is doing.")] bool latest_per_session = false,
+        [Description("Include subagent sessions.")] bool include_subagents = false,
+        [Description("Max turns (default 20, max 100).")] int limit = 20)
+    {
+        var liveIds = live.SessionIds.ToHashSet();
+        var rows = db.Recent(new RecentFilter
+        {
+            Q = string.IsNullOrWhiteSpace(query) ? null : query, Project = project, Since = Api.Since(since),
+            SessionIds = live_only ? liveIds : null, LatestPerSession = latest_per_session, IncludeSubagents = include_subagents,
+            Limit = Math.Clamp(limit, 1, 100),
+        });
+        var sb = new StringBuilder();
+        foreach (var t in rows)
+        {
+            var sid = (string)t["session_id"]!;
+            var flags = (liveIds.Contains(sid) ? " (live)" : "") + ((string)t["ended"]! is "reply" ? "" : $" ({t["ended"]})");
+            sb.AppendLine($"{At(t["prompt_ts"])} [{t["project"]}] {Clean(t["title"], 80)}{flags}");
+            sb.AppendLine($"  prompt: {Clean(t["prompt_text"], 400)}");
+            if (t["reply_text"] is string reply) sb.AppendLine($"  reply ({t["tool_calls"]} tool calls): {Clean(reply, 600)}");
+            else sb.AppendLine($"  no reply yet ({t["tool_calls"]} tool calls)");
+            sb.AppendLine($"  ref: {Markdown.Ref(BaseUrl(cfg), sid, (string)(t["reply_uuid"] ?? t["prompt_uuid"])!)}");
+        }
+        return sb.Length == 0 ? $"No turns since {since}." : sb.ToString();
+    }
+
     // ---------------------------------------------------------------- browse
 
     [McpServerTool(Name = "list_sessions", ReadOnly = true), Description(

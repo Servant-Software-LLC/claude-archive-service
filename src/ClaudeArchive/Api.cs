@@ -31,6 +31,30 @@ static class Api
         return rows;
     }
 
+    /// <summary>today, 24h, 7d, a number of hours (6h), or a date.</summary>
+    public static double? Since(string? s)
+    {
+        if (string.IsNullOrWhiteSpace(s)) return null;
+        var now = DateTimeOffset.Now;
+        if (s == "today") return new DateTimeOffset(now.Date, now.Offset).ToUnixTimeSeconds();
+        if (s.Length > 1 && (s[^1] is 'h' or 'd') && int.TryParse(s[..^1], out var n))
+            return now.ToUnixTimeSeconds() - n * (s[^1] == 'h' ? 3600 : 86400);
+        return Time(s);
+    }
+
+    public static List<Dictionary<string, object?>> TurnRows(string baseUrl, List<Dictionary<string, object?>> rows, LiveSessions live)
+    {
+        var liveIds = live.SessionIds.ToHashSet();
+        foreach (var r in rows)
+        {
+            var sid = (string)r["session_id"]!;
+            r["prompt_ref"] = Markdown.Ref(baseUrl, sid, (string)r["prompt_uuid"]!);
+            r["reply_ref"] = r["reply_uuid"] is string ru ? Markdown.Ref(baseUrl, sid, ru) : null;
+            r["live"] = liveIds.Contains(sid);
+        }
+        return rows;
+    }
+
     static bool WantsHtml(HttpRequest r) => r.Headers.Accept.ToString().Contains("text/html");
 
     public static void Map(WebApplication app)
@@ -83,14 +107,20 @@ static class Api
             WithRefs(BaseUrl(req), db.Sessions(project, Time(from), Time(to, true), q, kind == "all" ? null : kind ?? "main", changed_since,
                 branch, live_only == true ? live.SessionIds : null, limit ?? 100, offset ?? 0)));
 
-        app.MapGet("/api/session/{id}", (HttpRequest req, string id, int? offset, int? limit, bool? condensed) =>
+        app.MapGet("/api/session/{id}", (HttpRequest req, string id, int? offset, int? limit, bool? condensed, string? at) =>
         {
             if (!ValidSessionId(id) || db.Session(id) is not { } s) return Results.NotFound();
-            var rows = db.Transcript(id, offset ?? 0, limit ?? 500, condensed == true);
+            // at=<uuid>: start the page a little before that message, so a ref opens in context.
+            var start = offset ?? 0;
+            if (at != null && db.OffsetOf(id, at) is { } target)
+                start = (int)Math.Max(0, db.Count("SELECT COUNT(*) FROM messages WHERE session_id=$s AND raw_offset < $o", ("$s", id), ("$o", target))
+                                         - Math.Min(50, (limit ?? 500) / 3));
+            var rows = db.Transcript(id, start, limit ?? 500, condensed == true);
             s["ref"] = Markdown.Ref(BaseUrl(req), id);
-            s["subagents"] = db.Query("SELECT id, title, agent_type, started_at, message_count FROM sessions WHERE parent_session_id=$p ORDER BY started_at", ("$p", id));
+            s["subagents"] = db.Query("SELECT id, title, agent_type, parent_tool_use_id, started_at, message_count FROM sessions WHERE parent_session_id=$p ORDER BY started_at", ("$p", id));
+            s["live"] = req.HttpContext.RequestServices.GetRequiredService<LiveSessions>().SessionIds.Contains(id);
             s.Remove("raw_path");
-            return Results.Ok(new { session = s, total = db.TranscriptCount(id, false), messages = WithRefs(BaseUrl(req), rows) });
+            return Results.Ok(new { session = s, total = db.TranscriptCount(id, false), offset = start, messages = WithRefs(BaseUrl(req), rows) });
         });
 
         app.MapGet("/api/projects", () => db.Projects());
@@ -112,6 +142,62 @@ static class Api
             await using var w = new StreamWriter(res.Body, new UTF8Encoding(false));
             foreach (var (_, line) in LineReader.Read(path, 0, new FileInfo(path).Length))
                 await w.WriteLineAsync(Redact.Text(Encoding.UTF8.GetString(line)));
+        });
+
+        // ---- Recent feed ----
+
+        RecentFilter Recent(string? q, string? project, string? since, string? before, bool? live_only, bool? subagents, string? group,
+            int? limit, LiveSessions live) => new()
+        {
+            Q = string.IsNullOrWhiteSpace(q) ? null : q, Project = string.IsNullOrWhiteSpace(project) ? null : project,
+            Since = Since(since), Before = Time(before), SessionIds = live_only == true ? live.SessionIds : null,
+            IncludeSubagents = subagents == true, LatestPerSession = group == "session", Limit = limit ?? 50,
+        };
+
+        app.MapGet("/api/recent", (HttpRequest req, string? q, string? project, string? since, string? before, bool? live_only,
+            bool? subagents, string? group, int? limit, LiveSessions live) =>
+            TurnRows(BaseUrl(req), db.Recent(Recent(q, project, since, before, live_only, subagents, group, limit, live)), live));
+
+        // Server-sent events: each event carries the turns (matching the same filters) that were added or changed.
+        app.MapGet("/api/recent/stream", async (HttpContext ctx, string? q, string? project, bool? live_only, bool? subagents,
+            Turns turns, LiveSessions live) =>
+        {
+            ctx.Response.ContentType = "text/event-stream";
+            ctx.Response.Headers.CacheControl = "no-cache";
+            var (reader, sub) = turns.Subscribe();
+            using var _ = sub;
+            var ct = ctx.RequestAborted;
+            await ctx.Response.WriteAsync(": connected\n\n", ct);
+            await ctx.Response.Body.FlushAsync(ct);
+            try
+            {
+                while (!ct.IsCancellationRequested)
+                {
+                    var wait = reader.WaitToReadAsync(ct).AsTask();
+                    if (await Task.WhenAny(wait, Task.Delay(TimeSpan.FromSeconds(20), ct)) != wait)
+                    {
+                        await ctx.Response.WriteAsync(": keep-alive\n\n", ct); // keeps proxies and browsers from timing out
+                        await ctx.Response.Body.FlushAsync(ct);
+                        continue;
+                    }
+                    if (!await wait) break;
+                    var ids = new HashSet<long>();
+                    while (reader.TryRead(out var batch)) ids.UnionWith(batch);
+                    var rows = db.Recent(Recent(q, project, null, null, live_only, subagents, null, 500, live) with { Ids = ids });
+                    if (rows.Count == 0) continue;
+                    await ctx.Response.WriteAsync($"event: turns\ndata: {JsonSerializer.Serialize(TurnRows(BaseUrl(ctx.Request), rows, live))}\n\n", ct);
+                    await ctx.Response.Body.FlushAsync(ct);
+                }
+            }
+            catch (OperationCanceledException) { }
+        });
+
+        app.MapGet("/api/turn/{id:long}/tools", (HttpRequest req, long id) =>
+        {
+            var rows = db.TurnTools(id);
+            var session = db.Scalar("SELECT session_id FROM turns WHERE id=$i", ("$i", id)) as string;
+            foreach (var r in rows) r["ref"] = session == null ? null : Markdown.Ref(BaseUrl(req), session, (string)r["uuid"]!);
+            return rows;
         });
 
         app.MapPost("/api/reindex", (Archiver archiver) => { archiver.RequestReindex(); return Results.Accepted(); });

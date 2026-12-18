@@ -43,7 +43,7 @@ sealed class Indexer(ArchivePaths paths, Db db, ILogger? log = null)
         {
             db.InTransaction((c, tx) =>
             {
-                foreach (var t in new[] { "messages", "sessions", "projects", "prompts", "ingested", "parse_errors", "record_types" })
+                foreach (var t in new[] { "messages", "sessions", "projects", "prompts", "ingested", "parse_errors", "record_types", "turns" })
                 {
                     using var cmd = Db.Cmd(c, $"DELETE FROM {t}", [], tx);
                     cmd.ExecuteNonQuery();
@@ -218,6 +218,7 @@ sealed class Indexer(ArchivePaths paths, Db db, ILogger? log = null)
             using var doc = JsonDocument.Parse(File.ReadAllText(meta));
             agg.AgentType = Parser.Str(doc.RootElement, "agentType");
             agg.AgentDescription = Parser.Str(doc.RootElement, "description");
+            agg.ParentToolUseId = Parser.Str(doc.RootElement, "toolUseId");
         }
         catch (JsonException) { }
     }
