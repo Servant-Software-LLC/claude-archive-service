@@ -224,4 +224,14 @@ public class HttpTests : IClassFixture<AppFactory>
         Assert.Contains(page.GetProperty("messages").EnumerateArray(), m => m.GetProperty("uuid").GetString() == "a-text");
         Assert.True(page.GetProperty("offset").GetInt32() >= 0);
     }
+
+    [Fact]
+    public async Task Find_source_over_http()
+    {
+        var c = await Indexed();
+        var hits = await (await c.PostAsJsonAsync("/api/find-source", new { text = "Done: the widget logs are rotated. Want me to add a cron job?" }))
+            .Content.ReadFromJsonAsync<JsonElement>();
+        Assert.EndsWith("/a-text", hits[0].GetProperty("ref").GetString());
+        Assert.Equal(HttpStatusCode.BadRequest, (await c.PostAsJsonAsync("/api/find-source", new { text = " " })).StatusCode);
+    }
 }

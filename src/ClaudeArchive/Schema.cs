@@ -67,6 +67,18 @@ static class Schema
           INSERT INTO messages_fts(messages_fts, rowid, text, tool_name) VALUES ('delete', old.rowid, old.text, old.tool_name);
         END;
 
+        -- Find source: prompts and replies, normalised (FindSource.Normalize, registered as norm()), in a trigram index.
+        -- Contentless: the text lives in messages; this holds only the index.
+        CREATE VIRTUAL TABLE IF NOT EXISTS messages_tri USING fts5(norm, tokenize='trigram', content='', contentless_delete=1);
+        CREATE TRIGGER IF NOT EXISTS messages_tri_ai AFTER INSERT ON messages
+          WHEN new.kind = 'text' AND new.is_meta = 0 AND new.role IN ('user', 'assistant') BEGIN
+          INSERT INTO messages_tri(rowid, norm) VALUES (new.rowid, norm(new.text));
+        END;
+        CREATE TRIGGER IF NOT EXISTS messages_tri_ad AFTER DELETE ON messages
+          WHEN old.kind = 'text' AND old.is_meta = 0 AND old.role IN ('user', 'assistant') BEGIN
+          DELETE FROM messages_tri WHERE rowid = old.rowid;
+        END;
+
         -- Every prompt the user typed (history.jsonl), including for sessions whose transcript is long gone.
         CREATE TABLE IF NOT EXISTS prompts(
           rowid INTEGER PRIMARY KEY, ts REAL NOT NULL, session_id TEXT, project TEXT, text TEXT NOT NULL,

@@ -144,6 +144,21 @@ static class Api
                 await w.WriteLineAsync(Redact.Text(Encoding.UTF8.GetString(line)));
         });
 
+        // ---- find source: where did this paste come from? ----
+
+        app.MapPost("/api/find-source", (HttpRequest req, FindSourceRequest body) =>
+        {
+            if (string.IsNullOrWhiteSpace(body.Text)) return Results.BadRequest("Paste some text");
+            if (body.Text.Length > 200_000) return Results.BadRequest("Paste at most 200,000 characters");
+            var hits = FindSource.Find(db, body.Text, body.Limit ?? 10);
+            return Results.Ok(hits.Select(h => new
+            {
+                h.SessionId, h.Uuid, h.Role, h.Ts, h.Title, h.Project, h.Hits, h.Windows, h.Confidence,
+                text = h.Text.Length > 600 ? h.Text[..600] + "…" : h.Text,
+                @ref = Markdown.Ref(BaseUrl(req), h.SessionId, h.Uuid),
+            }));
+        });
+
         // ---- Recent feed ----
 
         RecentFilter Recent(string? q, string? project, string? since, string? before, bool? live_only, bool? subagents, string? group,
@@ -203,3 +218,5 @@ static class Api
         app.MapPost("/api/reindex", (Archiver archiver) => { archiver.RequestReindex(); return Results.Accepted(); });
     }
 }
+
+sealed record FindSourceRequest(string Text, int? Limit);

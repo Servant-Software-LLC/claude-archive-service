@@ -44,6 +44,7 @@ Linux works for development and CI. There is no systemd unit yet.
 Open https://localhost:5175 (or http://localhost:5176, which needs no certificate).
 
 - **Recent** (the landing page): every session's latest turns in one stream, newest first. A turn is a prompt you typed and Claude's final text reply, with the tool calls in between folded into a count. New turns arrive live over server-sent events; when you have scrolled down, a "N new" pill waits instead of moving the page. Filter by project, period (today, 24 h, 7 d), live sessions, or text, and switch to **latest per session** for a one-card-per-session overview of what every session is doing. A turn is *no reply yet* while Claude is still working and *interrupted* when the next prompt came before a reply. Subagents are hidden unless you ask for them.
+- **Find source** (in Search): paste text copied from a terminal or Slack to find the message it came from. Markdown markers, backticks, link targets, smart quotes, bullets and line wrapping are ignored: both sides are normalised, the paste is cut into a few distinctive eight-word windows, each is looked up in a trigram index, and messages are ranked by how many windows they contain. The original reply ranks above later prompts that quoted it.
 - **Search**: full-text search with filters (project, role, kind, dates, thinking, meta, subagents), highlighted matches, and deep links (`/?view=search&q=...`).
 - **Sessions**: projects, their sessions, and the transcript: rendered markdown, one collapsible line per tool call with its result, collapsed thinking, compaction boundaries, subagent runs nested under the call that started them, and a copy-ref and copy-text button on every message. Opening a ref (`/s/<session>/<uuid>`) in a browser lands on that message.
 - **Status**: scans, mirror size, sessions that exist only in the archive, the coverage floor, index lag, parse errors, unknown record types and Claude Code versions.
@@ -72,9 +73,10 @@ mkdir -p ~/.claude/skills && cp -R skills/claude-archive ~/.claude/skills/
 | `read_session` | A session as markdown, paged; condensed by default (prompts, replies, one line per tool call) |
 | `read_message` | One message by ref, with the records around it |
 | `search_prompts` | The prompts you typed, from `history.jsonl` |
+| `find_source` | Paste in, ranked `{session, message ref, confidence}` out |
 | `recent_activity` | The newest turns across all sessions, or each session's latest: "what have my sessions been doing?" |
 
-The rest of the planned tools arrive with the features they serve: `find_source`, `locate_session` (herdr), `get_digest` and `list_open_loops`, and `get_session_summary` and `get_insights` (local AI).
+The rest of the planned tools arrive with the features they serve: `locate_session` (herdr), `get_digest` and `list_open_loops`, and `get_session_summary` and `get_insights` (local AI).
 
 Refs in tool output use `Archive:BaseUrl` (`http://localhost:5176`), so agents can fetch them with curl without trusting the dashboard's development certificate.
 
@@ -86,6 +88,7 @@ After each scan, new lines in the mirror are parsed into SQLite (`data/archive.d
 - **What is not:** `api-request`, `api-request-route`, `session-owner` and `file-history-*` records. They stay in the raw mirror only.
 - **Redaction.** Text is redacted before it is indexed: keys and tokens (AWS, GitHub, Anthropic, OpenAI, Slack, Google), JWTs, bearer tokens, PEM private keys, and passwords in connection strings, URLs and `password=` settings become `[REDACTED:<kind>]`. The raw mirror is a verbatim copy and is not redacted; `/raw/{session}` redacts on the way out.
 - **Session summaries.** Title (custom title, then agent name, then Claude Code's AI title, then the first prompt), project, branch, Claude Code version, models, linked PRs, prompt and record counts, and tokens (counted once per API message, although Claude Code repeats usage on every content block).
+- **Find source index.** Prompts and replies are also normalised into a trigram index (`messages_tri`). The normaliser is a SQLite function the service registers on its own connections, so the `sqlite3` command line can read the database but cannot add messages to it.
 - **Schema drift.** Record types the parser does not know and lines it cannot parse are counted, never fatal, and reported by `/api/status` with the Claude Code version that wrote them.
 
 ## Search syntax
@@ -152,6 +155,7 @@ dotnet run --project src/ClaudeArchive -- purge --older-than <days>
 | `GET /api/prompts` | Typed prompts from `history.jsonl`. `q`, `project`, `limit` |
 | `GET /s/{session}`, `GET /s/{session}/{uuid}` | Refs (see above) |
 | `GET /raw/{session}` | The archived transcript as JSONL, redacted line by line |
+| `POST /api/find-source` | `{"text": "...", "limit": 10}`: where a paste came from, with confidence and ref |
 | `GET /api/recent` | Turns, newest first. `q`, `project`, `since` (`today`, `24h`, `7d`, `6h`, or a date), `before` (paging), `live_only`, `subagents`, `group=session`, `limit` |
 | `GET /api/recent/stream` | Server-sent events: `event: turns` with the turns added or changed, filtered like `/api/recent` |
 | `GET /api/turn/{id}/tools` | The tool calls made during a turn |

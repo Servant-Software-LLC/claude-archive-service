@@ -35,7 +35,7 @@ public class McpTests : IClassFixture<AppFactory>
     {
         await using var c = await Client();
         var tools = await c.ListToolsAsync();
-        Assert.Superset(new HashSet<string> { "get_status", "search_messages", "list_sessions", "list_projects", "read_session", "read_message", "search_prompts", "recent_activity" },
+        Assert.Superset(new HashSet<string> { "get_status", "search_messages", "list_sessions", "list_projects", "read_session", "read_message", "search_prompts", "recent_activity", "find_source" },
             tools.Select(t => t.Name).ToHashSet());
         var search = tools.Single(t => t.Name == "search_messages");
         Assert.Contains("FTS5", search.Description);
@@ -74,6 +74,15 @@ public class McpTests : IClassFixture<AppFactory>
         Assert.Contains("NOTE:", await Call(c, "search_messages", new() { ["query"] = "nonexistentword" }));
         Assert.Contains("Not a message ref", await Call(c, "read_message", new() { ["ref"] = "../../etc/passwd" }));
         Assert.Equal("No prompts.", await Call(c, "search_prompts", new() { ["query"] = "widget" }));
+    }
+
+    [Fact]
+    public async Task Find_source_finds_a_reply_from_a_paste()
+    {
+        await using var c = await Client();
+        var text = await Call(c, "find_source", new() { ["text"] = "Done: the *widget* logs are rotated. Want me to add a cron job?" });
+        Assert.StartsWith("100%", text);
+        Assert.Contains("/a-text", text);
     }
 
     [Fact]

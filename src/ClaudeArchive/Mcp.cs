@@ -137,6 +137,28 @@ static class ArchiveTools
         sb.AppendLine($"  ref: {Markdown.Ref(baseUrl, (string)h["session_id"]!, (string)h["uuid"]!)}");
     }
 
+    // ---------------------------------------------------------------- find source
+
+    [McpServerTool(Name = "find_source", ReadOnly = true), Description(
+        "Find where a pasted piece of text came from: which session and which message. Paste it as copied, from a terminal or " +
+        "after a round trip through Slack: markdown markers, backticks, smart quotes, bullets and line wrapping are ignored. " +
+        "Results are ranked by how many distinctive word windows of the paste the message contains; confidence is the share " +
+        "of windows found (1.0 = all). The original Claude reply ranks above later prompts that quoted it. " + RefFormat)]
+    public static string FindSourceTool(Db db, IConfiguration cfg,
+        [Description("The pasted text.")] string text,
+        [Description("Max results (default 5, max 50).")] int limit = 5)
+    {
+        var hits = FindSource.Find(db, text, limit);
+        if (hits.Count == 0) return "No source found. " + FloorNote(db);
+        var sb = new StringBuilder();
+        foreach (var h in hits)
+        {
+            sb.AppendLine($"{h.Confidence:P0} ({h.Hits}/{h.Windows} windows) {At(h.Ts)} [{h.Project}] {Clean(h.Title, 80)} · {h.Role}: {Clean(h.Text, 200)}");
+            sb.AppendLine($"  ref: {Markdown.Ref(BaseUrl(cfg), h.SessionId, h.Uuid)}");
+        }
+        return sb.ToString();
+    }
+
     // ---------------------------------------------------------------- recent
 
     [McpServerTool(Name = "recent_activity", ReadOnly = true), Description(

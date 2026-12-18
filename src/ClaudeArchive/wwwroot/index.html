@@ -295,7 +295,25 @@ async function Search(p) {
       <button data-flag="meta" class="${flags.meta ? "on" : ""}">meta</button>
       <button data-flag="subagents" class="${flags.subagents ? "on" : ""}">subagents</button>
       <button id="ss" class="${f.sort === "recent" ? "on" : ""}">newest first</button>
-    </div><div class="list" id="sl"></div></div>`;
+      <button id="fs" title="Paste text copied from a terminal or Slack to find the message it came from">find source…</button>
+    </div>
+    <div class="list" id="fsbox" hidden><textarea id="fst" rows="7" style="width:100%;font:inherit;padding:8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:inherit"
+      placeholder="Paste text copied from a terminal or Slack. Markdown, quotes and line wrapping are ignored."></textarea>
+      <p><button id="fsgo" class="on">Find source</button> <span class="meta" id="fsn"></span></p></div>
+    <div class="list" id="sl"></div></div>`;
+  $("#fs").onclick = () => { $("#fsbox").hidden = !$("#fsbox").hidden; if (!$("#fsbox").hidden) $("#fst").focus(); };
+  $("#fsgo").onclick = async () => {
+    const text = $("#fst").value; if (!text.trim()) return;
+    const hits = await api("/api/find-source", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text, limit: 10 }) });
+    $("#fsn").textContent = hits.length ? "" : "No source found.";
+    $("#sl").innerHTML = hits.map(h => `<div class="card" data-session="${esc(h.sessionId)}" data-uuid="${esc(h.uuid)}">
+      <div class="meta"><span class="badge ${h.confidence >= 0.6 ? "live" : ""}">${Math.round(h.confidence * 100)}% · ${h.hits}/${h.windows} windows</span>
+        <b>${esc(h.project)}</b> <a href="/s/${esc(h.sessionId)}/${esc(h.uuid)}">${esc(h.title)}</a> <span>${when(h.ts)}</span> <span class="badge">${esc(h.role)}</span>
+        <button class="copyref" data-ref="${esc(h.ref)}">copy ref</button></div>
+      <div class="md clamp r">${md(h.text)}</div></div>`).join("");
+    for (const b of $("#sl").querySelectorAll(".copyref")) b.onclick = () => copy(b.dataset.ref, b);
+  };
+  if (p.get("find") === "1") { $("#fsbox").hidden = false; }
   const run = (patch = {}) => {
     const v = { ...f, q: $("#sq").value, project: $("#sp").value, role: $("#sr").value, kind: $("#sk").value, from: $("#sf").value, to: $("#st").value,
                 thinking: flags.thinking ? "true" : "", meta: flags.meta ? "true" : "", subagents: flags.subagents ? "" : "false", ...patch };

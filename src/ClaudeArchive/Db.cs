@@ -23,6 +23,16 @@ sealed partial class Db
             cmd.CommandText = Schema.Sql;
             cmd.ExecuteNonQuery();
             Schema.Migrate(c);
+            // A database indexed before find-source existed: fill the trigram index once.
+            using var tri = c.CreateCommand();
+            tri.CommandText = """
+                INSERT INTO messages_tri(rowid, norm)
+                SELECT rowid, norm(text) FROM messages
+                WHERE kind = 'text' AND is_meta = 0 AND role IN ('user', 'assistant')
+                  AND NOT EXISTS (SELECT 1 FROM meta WHERE key = 'trigram_built');
+                INSERT OR REPLACE INTO meta(key, value) VALUES ('trigram_built', '1');
+                """;
+            tri.ExecuteNonQuery();
         }
     }
 
@@ -30,6 +40,8 @@ sealed partial class Db
     {
         var c = new SqliteConnection(_cs);
         c.Open();
+        // Used by the messages_tri triggers. A connection without it (the sqlite3 CLI) can read but not add messages.
+        c.CreateFunction("norm", (string? text) => FindSource.Normalize(text), isDeterministic: true);
         using var p = c.CreateCommand();
         p.CommandText = "PRAGMA foreign_keys=OFF; PRAGMA busy_timeout=30000;";
         p.ExecuteNonQuery();
