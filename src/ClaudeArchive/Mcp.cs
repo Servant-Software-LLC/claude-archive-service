@@ -153,7 +153,7 @@ static class ArchiveTools
         var sb = new StringBuilder();
         foreach (var h in hits)
         {
-            sb.AppendLine($"{h.Confidence:P0} ({h.Hits}/{h.Windows} windows) {At(h.Ts)} [{h.Project}] {Clean(h.Title, 80)} · {h.Role}: {Clean(h.Text, 200)}");
+            sb.AppendLine($"{Math.Round(h.Confidence * 100).ToString(System.Globalization.CultureInfo.InvariantCulture)}% ({h.Hits}/{h.Windows} windows) {At(h.Ts)} [{h.Project}] {Clean(h.Title, 80)} · {h.Role}: {Clean(h.Text, 200)}");
             sb.AppendLine($"  ref: {Markdown.Ref(BaseUrl(cfg), h.SessionId, h.Uuid)}");
         }
         return sb.ToString();
