@@ -10,3 +10,6 @@ TestResults/
 
 # macOS
 .DS_Store
+
+# Charter review logs (may hold local paths from review comments)
+*.charter.review/

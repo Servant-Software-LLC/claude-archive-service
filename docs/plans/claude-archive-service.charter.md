@@ -44,12 +44,12 @@ The owner already built `slack-archive-service`, a sibling tool that archives Sl
 | Stack | .NET 10 ASP.NET Core minimal API, one project, `Microsoft.Data.Sqlite`, `ModelContextProtocol.AspNetCore` | Yes |
 | Storage | `data/archive.db` (SQLite + FTS5) is the source of truth; `data/md/...` regenerated for grepping | Yes, plus a verbatim raw mirror (see §5) |
 | Files | Flat: `Sync.cs`, `Db.cs`, `Mcp.cs`, `Markdown.cs`, `Program.cs`, `wwwroot/index.html` (single-file dashboard, no JS build step) | Yes |
-| Ports | HTTPS 5173 dashboard, HTTP 5174 MCP | Use **5175 / 5176** so both services can run side by side |
+| Ports | HTTPS 5173 dashboard, HTTP 5174 MCP | Use **5181 (HTTPS dashboard) / 5182 (HTTP MCP)** so both services can run side by side (§15 `service-ports`) |
 | Message refs | `https://localhost:5173/m/<channel>/<ts>`: a browser opens the dashboard there; `curl` gets markdown with context | Yes: `/s/<sessionId>/<uuid>` |
 | Run at login | `scripts/install-launchd.sh` (LaunchAgent, KeepAlive, log in `data/service.log`) | Yes |
 | Backup | `scripts/backup.sh`: SQLite online backup + integrity check, rsync with hard links, timestamped folders | Yes |
 | Agent skill | `skills/slack-archive/SKILL.md`, copied to `~/.claude/skills/` | Yes: `skills/claude-archive/SKILL.md` |
-| Local AI | `Llm.cs`: an OpenAI-compatible client for llama.cpp. It uses an already-running server on `:8080` if there is one; otherwise it starts its own on `:8091` with a random per-start API key, stops it after 10 idle minutes, and reads `n_ctx` from `/props` to size prompts (about 3 chars per token, 60 % of context). It disables thinking, uses JSON-schema-constrained output, and strips `<think>` | Same design, two changes. **Own port: see §15** (8092 is taken on the owner's machine, and so is the reference's 8091). **Reuse an existing server only after checking it**: a port answering proves nothing about which server or model answers, so check `/v1/models` (or `/props`) for the configured model id before reusing it, and otherwise start our own |
+| Local AI | `Llm.cs`: an OpenAI-compatible client for llama.cpp. It uses an already-running server on `:8080` if there is one; otherwise it starts its own on `:8091` with a random per-start API key, stops it after 10 idle minutes, and reads `n_ctx` from `/props` to size prompts (about 3 chars per token, 60 % of context). It disables thinking, uses JSON-schema-constrained output, and strips `<think>` | Same design, two changes. **Own port 8093** (8092 and the reference's 8091 are taken on the owner's machine; §15 `llm-port`). **Reuse an existing server only after checking it**: a port answering proves nothing about which server or model answers, so check `/v1/models` (or `/props`) for the configured model id before reusing it, and otherwise start our own |
 | Insights | `Insights.cs`: summaries cached per conversation, keyed on its latest message, then one pass over the numbered summaries returning `{title, summary, urgency, refs[]}` items (`burning`, `interesting`, `affecting_me`) stored as JSON in `insights(kind, json, created)`. On-demand summary button. `Redact()` regex before anything reaches the model | Same shape, adapted in §11c |
 | Digest | `/api/digest`: `saved_searches(id, name, q, ..., seen_until)` with a "new" count, a global `digest_seen` timestamp in `meta`, and `POST /api/digest/seen` | Same mechanics, different sections (§11b) |
 | About me | A generated profile from Claude Code prompts and `/context-save` files | **Not copied.** The Slack archiver already builds it from the same data, and two copies would drift. Revisit only if this tool needs a profile on a machine without the Slack archiver |
@@ -113,12 +113,12 @@ Other local tools may read the archive, for example a project-tracking tool that
 :::diagram
 ```mermaid
 flowchart LR
-  CC["~/.claude<br/>projects/ · history.jsonl"] -->|watch + rescan, copy| RAW["data/raw/<br/>same layout, never deleted"]
-  RAW --> DB["data/archive.db<br/>SQLite + FTS5"]
-  RAW -->|scan as a second Claude root| EXT["other local tools<br/>(read-only)"]
-  DB --> API["HTTP :5175 · MCP :5176"]
-  API --> AG["agents · dashboard"]
-  RAW -. manifest.json .-> EXT
+  CC["Claude Code files: projects and history.jsonl"] -->|"watch and rescan, copy"| RAW["data/raw: same layout, never deleted"]
+  RAW --> DB["data/archive.db: SQLite and FTS5"]
+  RAW -->|"scan as a second Claude root"| EXT["other local tools, read-only"]
+  RAW -.->|"manifest.json"| EXT
+  DB --> API["HTTP 5181 and MCP 5182"]
+  API --> AG["agents and dashboard"]
 ```
 :::
 
@@ -259,7 +259,7 @@ Mirror the Slack archiver's style. Content negotiation on refs: a browser gets t
 
 ## 10. MCP server (agents are first-class)
 
-Use the HTTP transport on `http://localhost:5176/mcp`. Registration: `claude mcp add --transport http --scope user claude-archive http://localhost:5176/mcp`.
+Use the HTTP transport on `http://localhost:5182/mcp`. Registration: `claude mcp add --transport http --scope user claude-archive http://localhost:5182/mcp`.
 
 | Tool | Notes |
 |---|---|
@@ -435,19 +435,11 @@ Use the same mechanics as the Slack archiver: a `digest_seen` marker (default: 7
 Answer these in the review. The repo org, name, visibility and licence are already settled (see the note at the top).
 
 :::question
-{ "id": "llm-port", "title": "Which port does the archive's own llama.cpp server use (the plan said 8092)?",
-  "mode": "single", "options": ["8093", "Let the OS pick a free port at each start", "Another fixed port (say which)"],
-  "recommended": "8093",
-  "rationale": "8092 is already the always-on dashboard of another local tool on the owner's machine, and 8091 (the reference implementation's choice) is registered to a benchmark tool. 8093 is unregistered. A fixed port is easier to see in a port registry and in logs; an OS-picked port never collides but is harder to trace. Either way it stays a setting.",
-  "target": "human" }
+{"id": "llm-port", "title": "Which port does the archive's own llama.cpp server use (the plan said 8092)?", "mode": "single", "options": ["8093", "Let the OS pick a free port at each start", "Another fixed port (say which)"], "recommended": "8093", "rationale": "Answered in review: consult the network registry and pick a non-conflicting port. The registry's 'Free ranges' lists 8093 as unused in the 80xx inference block; 8092 is another tool's dashboard and 8091 a benchmark tool's. Resolved to 8093, kept as a setting.", "target": "human", "answer": ["Consule the network-registry repo and decide on a none conflicting port yourself."]}
 :::
 
 :::question
-{ "id": "service-ports", "title": "Keep 5175 (HTTPS dashboard) and 5176 (HTTP MCP)?",
-  "mode": "single", "options": ["Keep 5175 / 5176", "Move to another pair (say which)"],
-  "recommended": "Keep 5175 / 5176",
-  "rationale": "They sit next to the Slack archiver's 5173/5174, which is easy to remember. The risk: Vite dev servers fall back to 5174, 5175, 5176 when 5173 is busy, so a front-end dev server can take the port first. The service fails loudly on a bind error, and the ports are settings. Record whichever pair is chosen in the owner's port registry.",
-  "target": "human" }
+{"id": "service-ports", "title": "Which ports for the HTTPS dashboard and the HTTP MCP endpoint?", "mode": "single", "options": ["5181 / 5182", "Keep 5175 / 5176"], "recommended": "5181 / 5182", "rationale": "Review comment: if 5175/5176 conflict on this machine, pick new ports from the network registry. Neither is registered, but the registry lists 5181 to 5189 as the unused ASP.NET dev range, and Vite dev servers fall back to 5175/5176 when 5173 is busy. Resolved to 5181 (dashboard) and 5182 (MCP), kept as settings. Register them when the service is first installed.", "target": "human", "answer": ["5181 / 5182"]}
 :::
 
 :::question
