@@ -44,11 +44,26 @@ Linux works for development and CI. There is no systemd unit yet.
 Open https://localhost:5175 (or http://localhost:5176, which needs no certificate).
 
 - **Recent** (the landing page): every session's latest turns in one stream, newest first. A turn is a prompt you typed and Claude's final text reply, with the tool calls in between folded into a count. New turns arrive live over server-sent events; when you have scrolled down, a "N new" pill waits instead of moving the page. Filter by project, period (today, 24 h, 7 d), live sessions, or text, and switch to **latest per session** for a one-card-per-session overview of what every session is doing. A turn is *no reply yet* while Claude is still working and *interrupted* when the next prompt came before a reply. Subagents are hidden unless you ask for them.
+- **Digest**: what changed since you last looked. **Sessions awaiting a reply** (an `AskUserQuestion` Claude asked that nobody answered, a task list left unfinished, a herdr pane reporting `blocked`), oldest first; **possible open loops** found since; **saved searches** with their new-match counts (save one from Search); **activity** per project; and transcripts Claude Code will delete within three days. The Digest is pull-only: the archive sends no notifications. Reading it moves nothing; **mark all seen** moves the marker (until then it covers the last 7 days).
 - **Find source** (in Search): paste text copied from a terminal or Slack to find the message it came from. Markdown markers, backticks, link targets, smart quotes, bullets and line wrapping are ignored: both sides are normalised, the paste is cut into a few distinctive eight-word windows, each is looked up in a trigram index, and messages are ranked by how many windows they contain. The original reply ranks above later prompts that quoted it.
 - **Search**: full-text search with filters (project, role, kind, dates, thinking, meta, subagents), highlighted matches, and deep links (`/?view=search&q=...`).
 - **Sessions**: projects, their sessions, and the transcript: rendered markdown, one collapsible line per tool call with its result, collapsed thinking, compaction boundaries, subagent runs nested under the call that started them, and a copy-ref and copy-text button on every message. Opening a ref (`/s/<session>/<uuid>`) in a browser lands on that message.
 - **Live**: every [herdr](https://herdr.dev) pane running Claude, with its workspace, tab, status (idle, working, blocked, done) and session, and a **Focus pane** button.
 - **Status**: scans, mirror size, sessions that exist only in the archive, the coverage floor, index lag, parse errors, unknown record types and Claude Code versions.
+
+### Open loops
+
+An open loop is something a session left unfinished. They are found from each session's final turn, without a model, and they are leads, not facts, so the page and the MCP tools say "possible". Strongest first:
+
+| Kind | When |
+|---|---|
+| `unanswered_question` | Claude called `AskUserQuestion` and no answer came back |
+| `todo` | the last task list (`TaskCreate`/`TaskUpdate`, or `TodoWrite`) still has incomplete items |
+| `interrupted` | a prompt with no reply, or a tool call with no result, and the session idle for 30 minutes and not open anywhere |
+| `question` | Claude's final reply ends with a question |
+| `offer` | Claude's final reply ends with an offer: "Want me to…", "Should I…", "Shall I…" |
+
+A new prompt in the session resolves its earlier loops: it proves you replied, not that the work was done, so nothing is ever marked done. You can mark a loop **resolved** or **dismiss** it. Sessions that are noise raise none: headless runs (`claude -p` and the SDK, entrypoint `sdk-cli`), sessions in temporary folders, subagents, and sessions in which Claude never replied. Settings: `OpenLoops:ExcludeEntrypoints` (default `["sdk-cli"]`), `OpenLoops:ExcludeFolders` (folders to add to the temporary ones), `OpenLoops:IdleMinutes` (30).
 
 ### herdr (optional)
 
@@ -90,10 +105,12 @@ mkdir -p ~/.claude/skills && cp -R skills/claude-archive ~/.claude/skills/
 | `read_message` | One message by ref, with the records around it |
 | `search_prompts` | The prompts you typed, from `history.jsonl` |
 | `find_source` | Paste in, ranked `{session, message ref, confidence}` out |
+| `get_digest` | What changed since the last-seen marker (or a time you give): sessions awaiting a reply, open loops, saved searches with new matches, activity per project, transcripts about to be cleaned up. Read-only |
+| `list_open_loops` | Possible open loops, strongest signal first, by status, project or kind |
 | `locate_session` | Is a session open in herdr (workspace, tab, pane, status), running elsewhere, or closed (with the resume command)? Never launches anything |
 | `recent_activity` | The newest turns across all sessions, or each session's latest: "what have my sessions been doing?" |
 
-The rest of the planned tools arrive with the features they serve: `get_digest` and `list_open_loops`, and `get_session_summary` and `get_insights` (local AI).
+The rest of the planned tools arrive with the local-AI features they serve: `get_session_summary` and `get_insights`.
 
 Refs in tool output use `Archive:BaseUrl` (`http://localhost:5176`), so agents can fetch them with curl without trusting the dashboard's development certificate.
 
@@ -173,6 +190,12 @@ dotnet run --project src/ClaudeArchive -- purge --older-than <days>
 | `GET /s/{session}`, `GET /s/{session}/{uuid}` | Refs (see above) |
 | `GET /raw/{session}` | The archived transcript as JSONL, redacted line by line |
 | `POST /api/find-source` | `{"text": "...", "limit": 10}`: where a paste came from, with confidence and ref |
+| `GET /api/digest?since=` | The Digest (default since: the last-seen marker, else 7 days) |
+| `POST /api/digest/seen` | Mark all seen: moves the marker and every saved search to now |
+| `GET /api/loops?status=&project=&kind=` | Open loops (`status`: open, resolved, dismissed or all) |
+| `POST /api/loops/{id}` | `{"status": "resolved"}`, `"dismissed"` or `"open"` |
+| `GET`, `POST /api/saved-searches` | List saved searches with new-match counts; save one (`{"q", "name", "project", "kind"}`) |
+| `DELETE /api/saved-searches/{id}`, `POST /api/saved-searches/{id}/seen` | Delete one; mark one seen |
 | `GET /api/live` | Claude panes in herdr and their sessions |
 | `POST /api/session/{id}/focus` | Focus the session's herdr pane |
 | `POST /api/session/{id}/open` | Open in herdr (see above), or restore and return the resume command without herdr |

@@ -91,6 +91,7 @@ kbd { font-family: ui-monospace, monospace; font-size: 11px; border: 1px solid v
 <nav>
   <div class="brand"><img src="/favicon.svg" alt=""> Claude Archive</div>
   <a href="/" data-view="recent">Recent</a>
+  <a href="/?view=digest" data-view="digest">Digest</a>
   <a href="/?view=search" data-view="search">Search</a>
   <a href="/?view=sessions" data-view="sessions">Sessions</a>
   <a href="/?view=live" data-view="live">Live</a>
@@ -201,12 +202,13 @@ document.addEventListener("click", e => {
 function route() {
   if (stream) { stream.close(); stream = null; }
   cursorIndex = -1;
+  main.onclick = null;
   const p = new URLSearchParams(location.search), path = location.pathname;
   let view = p.get("view") || (p.get("q") ? "search" : "recent");
   const m = path.match(/^\/s\/([^/]+)(?:\/([^/]+))?/);
   if (m) view = "sessions";
   for (const a of document.querySelectorAll("nav a")) a.classList.toggle("cur", a.dataset.view === view);
-  ({ recent: Recent, search: Search, sessions: Sessions, live: Live, status: Status }[view] || Recent)(p, m);
+  ({ recent: Recent, digest: Digest, search: Search, sessions: Sessions, live: Live, status: Status }[view] || Recent)(p, m);
 }
 
 // ---------------------------------------------------------------- Recent
@@ -329,6 +331,7 @@ async function Search(p) {
       <button data-flag="meta" class="${flags.meta ? "on" : ""}">meta</button>
       <button data-flag="subagents" class="${flags.subagents ? "on" : ""}">subagents</button>
       <button id="ss" class="${f.sort === "recent" ? "on" : ""}">newest first</button>
+      <button id="save" title="Keep this search in the Digest, which counts its new matches">save search</button>
       <button id="fs" title="Paste text copied from a terminal or Slack to find the message it came from">find source…</button>
     </div>
     <div class="list" id="fsbox" hidden><textarea id="fst" rows="7" style="width:100%;font:inherit;padding:8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:inherit"
@@ -357,6 +360,12 @@ async function Search(p) {
   for (const id of ["#sp", "#sr", "#sk", "#sf", "#st"]) $(id).onchange = () => run();
   for (const b of main.querySelectorAll("[data-flag]")) b.onclick = () => { flags[b.dataset.flag] = !flags[b.dataset.flag]; run(); };
   $("#ss").onclick = () => run({ sort: f.sort === "recent" ? "" : "recent" });
+  $("#save").onclick = async () => {
+    const q = $("#sq").value.trim(); if (!q) { toast("Type a query first."); return; }
+    await api("/api/saved-searches", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ q, project: $("#sp").value, kind: $("#sk").value }) });
+    toast(`Saved. The <a href="/?view=digest" style="color:inherit">Digest</a> will count its new matches.`);
+  };
   $("#sq").focus();
   const list = $("#sl");
   if (!f.q && !f.project && !f.from) { list.innerHTML = `<div class="empty">Type a query and press Enter. Press <kbd>/</kbd> anywhere to search.</div>`; return; }
@@ -465,6 +474,59 @@ function wireMessages(root, sid) {
     box.innerHTML = renderMessages(d.messages, d.session.subagents || [], b.dataset.sub) +
       `<div class="meta"><a href="/s/${esc(b.dataset.sub)}">open the subagent on its own</a></div>`;
     b.textContent = b.textContent.replace("▸", "▾");
+  };
+}
+
+// ---------------------------------------------------------------- Digest
+const KIND_LABEL = { unanswered_question: "unanswered question", todo: "unfinished tasks", blocked: "blocked in herdr",
+  interrupted: "interruption", follow_up: "follow-up", question: "question", offer: "offer" };
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+function loopCard(l, buttons = true) {
+  return `<div class="card" data-session="${esc(l.session_id)}" data-uuid="${esc(l.ref_uuid || "")}">
+    <div class="meta"><span class="badge ${["unanswered_question", "todo", "blocked"].includes(l.kind) ? "warn" : ""}">possible ${esc(KIND_LABEL[l.kind] || l.kind)}</span>
+      <b>${esc(l.project || "")}</b> <a href="/s/${esc(l.session_id)}${l.ref_uuid ? "/" + esc(l.ref_uuid) : ""}">${esc(l.title || l.session_id)}</a>
+      <span>${when(l.created)}</span> ${l.status && l.status !== "open" ? `<span class="badge">${esc(l.status)}</span>` : ""}
+      ${buttons && l.id ? `<button data-loop="${l.id}" data-status="resolved">resolved</button> <button data-loop="${l.id}" data-status="dismissed">dismiss</button>` : ""}</div>
+    <div style="margin-top:6px">${esc(l.text)}</div></div>`;
+}
+async function Digest(p) {
+  const d = await api("/api/digest" + (p.get("since") ? "?" + qs({ since: p.get("since") }) : ""));
+  const sec = (title, body, note = "") => `<h3>${title}</h3>${note ? `<p class="meta">${note}</p>` : ""}${body}`;
+  const none = t => `<div class="empty" style="padding:6px 0">${t}</div>`;
+  main.innerHTML = `<div class="view"><div class="bar"><b>Since ${when(d.since)}</b>
+      <select id="dsince">${[["", "last visit"], ["24h", "24 hours"], ["7d", "7 days"], ["30d", "30 days"]].map(([v, t]) => `<option value="${v}" ${p.get("since") === v || (!p.get("since") && !v) ? "selected" : ""}>${t}</option>`).join("")}</select>
+      <button id="seen" title="Move the marker to now. Reading the Digest never does that by itself.">mark all seen</button>
+      <span class="meta">Leads, not facts: these are guessed from how sessions ended.</span></div>
+    <div class="list">
+    ${sec("Sessions awaiting a reply", d.awaiting.map(l => loopCard(l)).join("") || none("Nothing is waiting on you."), "An unanswered question from Claude, a task list left unfinished, or a herdr pane reporting blocked. Oldest first.")}
+    ${sec("Possible open loops since then", d.open_loops.filter(l => !["unanswered_question", "todo"].includes(l.kind)).map(l => loopCard(l)).join("") || none("None found."),
+      `A new prompt in a session resolves its earlier loops. <a href="/?view=digest&all=1" id="allloops">All open loops</a>`)}
+    ${sec("Saved searches", d.saved_searches.map(s => `<div class="card"><div class="meta">
+        <a href="/?${qs({ view: "search", q: s.q, project: s.project || "", kind: s.kind || "", sort: "recent", from: new Date(s.seen_until * 1000).toISOString().slice(0, 10) })}"><b>${esc(s.name)}</b></a>
+        <span class="badge ${s.new_matches ? "live" : ""}">${s.new_matches} new</span> <span>since ${when(s.seen_until)}</span>
+        <button data-sseen="${s.id}">mark seen</button> <button data-sdel="${s.id}">delete</button></div>
+        ${s.latest.map(h => `<div style="margin-top:4px"><a href="/s/${esc(h.session_id)}/${esc(h.uuid)}">${esc(h.title)}</a> · ${marks(h.snippet)}</div>`).join("")}</div>`).join("")
+      || none("None yet. Use <b>save search</b> on the Search page."))}
+    ${sec("Activity", d.activity.length ? `<table class="kv">${d.activity.map(a => `<tr><td><a href="/?${qs({ project: a.encoded_dir, since: p.get("since") || "7d" })}">${esc(a.project)}</a></td>
+        <td>${plural(a.sessions_touched, "session")} · ${a.sessions_started} new · ${plural(a.turns, "turn")}</td></tr>`).join("")}</table>` : none("No activity."),
+      d.activity_hidden ? `Not listed: ${plural(d.activity_hidden, "headless or temporary-folder session")} (<code>claude -p</code>, SDK runs, temp folders).` : "")}
+    ${d.expiring.length ? sec("Soon only in the archive", `<table class="kv">${d.expiring.map(e => `<tr><td><a href="/s/${esc(e.session_id)}">${esc(e.title || e.session_id)}</a></td><td>${esc(e.project || "")} · Claude Code deletes it around ${when(e.expected_deletion)}</td></tr>`).join("")}</table>`,
+      "Claude Code is about to clean these transcripts up. The archive keeps them.") : ""}
+    </div></div>`;
+  if (p.get("all") === "1") {
+    const all = await api("/api/loops");
+    main.querySelector(".list").innerHTML = `<h3>All open loops (${all.length})</h3>` + (all.map(l => loopCard(l)).join("") || none("None."));
+  }
+  $("#dsince").onchange = e => go("/?" + qs({ view: "digest", since: e.target.value }), true);
+  $("#seen").onclick = async () => { await fetch("/api/digest/seen", { method: "POST" }); route(); };
+  main.onclick = async e => {
+    const b = e.target.closest("button[data-loop],button[data-sseen],button[data-sdel]"); if (!b) return;
+    e.stopPropagation();
+    if (b.dataset.loop) {
+      await fetch(`/api/loops/${b.dataset.loop}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status: b.dataset.status }) });
+      b.closest(".card").remove();
+    } else if (b.dataset.sseen) { await fetch(`/api/saved-searches/${b.dataset.sseen}/seen`, { method: "POST" }); route(); }
+    else if (b.dataset.sdel) { await fetch(`/api/saved-searches/${b.dataset.sdel}`, { method: "DELETE" }); route(); }
   };
 }
 

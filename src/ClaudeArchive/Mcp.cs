@@ -195,6 +195,63 @@ static class ArchiveTools
         return sb.Length == 0 ? $"No turns since {since}." : sb.ToString();
     }
 
+    // ---------------------------------------------------------------- digest and open loops
+
+    [McpServerTool(Name = "get_digest", ReadOnly = true), Description(
+        "What changed since a time (default: when the user last marked the dashboard's Digest seen, else 7 days ago): sessions " +
+        "awaiting a reply (unanswered AskUserQuestion calls, unfinished task lists, herdr panes reporting blocked), open loops " +
+        "found since, saved searches with new matches, activity per project, and transcripts Claude Code will delete soon. " +
+        "Read-only: it never marks anything seen. Open loops are heuristic leads, not facts. " + RefFormat)]
+    public static string GetDigest(Digest digest, IConfiguration cfg,
+        [Description("today, 24h, 7d, a number of hours like 6h, or a date (yyyy-MM-dd). Default: the last-seen marker.")] string? since = null)
+    {
+        var baseUrl = BaseUrl(cfg);
+        var from = Api.Since(since) ?? digest.Seen;
+        var sb = new StringBuilder($"Since {At(from)}\n\n## Sessions awaiting a reply\n");
+        AppendLoops(sb, digest.Awaiting(baseUrl));
+        sb.Append("\n## Possible open loops found since then\n");
+        AppendLoops(sb, digest.Loops(baseUrl, "open", createdSince: from));
+        sb.Append("\n## Saved searches\n");
+        var saved = digest.SavedSearches(baseUrl);
+        foreach (var s in saved) sb.AppendLine($"{s["name"]} ({s["q"]}): {s["new_matches"]} new");
+        if (saved.Count == 0) sb.AppendLine("None saved.");
+        sb.Append("\n## Activity per project\n");
+        foreach (var a in digest.Activity(from))
+            sb.AppendLine($"{a["project"]}: {a["sessions_touched"]} sessions touched, {a["sessions_started"]} started, {a["turns"]} turns");
+        if (digest.Active(from).Hidden is var hidden and > 0)
+            sb.AppendLine($"Not listed: {hidden} headless (claude -p, SDK) or temporary-folder sessions.");
+        var expiring = digest.Expiring(baseUrl);
+        if (expiring.Count > 0) sb.Append($"\n## Soon only in the archive\n{expiring.Count} transcripts are within 3 days of Claude Code's cleanup.\n");
+        return sb.ToString();
+    }
+
+    [McpServerTool(Name = "list_open_loops", ReadOnly = true), Description(
+        "Possible open loops: things a session left unfinished. Heuristic leads ranked by signal strength: unanswered_question " +
+        "(an AskUserQuestion with no answer), todo (a task list with incomplete items), interrupted (stopped before Claude " +
+        "finished and idle since), then question and offer (Claude's final reply ended with a question or an offer). A new " +
+        "prompt in a session resolves its earlier loops. Each item has its session and message ref. " + RefFormat)]
+    public static string ListOpenLoops(Digest digest, IConfiguration cfg,
+        [Description("open (default), resolved, dismissed or all.")] string status = "open",
+        [Description("Project folder name, full cwd, or encoded folder name.")] string? project = null,
+        [Description("Comma-separated kinds, e.g. unanswered_question,todo.")] string? kind = null,
+        [Description("Max items (default 50).")] int limit = 50)
+    {
+        var rows = digest.Loops(BaseUrl(cfg), status == "all" ? null : status, project, kind?.Split(','), null, Math.Clamp(limit, 1, 500));
+        var sb = new StringBuilder();
+        AppendLoops(sb, rows);
+        return sb.ToString();
+    }
+
+    static void AppendLoops(StringBuilder sb, List<Dictionary<string, object?>> rows)
+    {
+        foreach (var l in rows)
+        {
+            sb.AppendLine($"{At(l["created"])} [{l["project"]}] {Clean(l["title"], 80)} · possible {l["kind"]}{(l["status"] is string st && st != "open" ? $" ({st})" : "")}: {Clean(l["text"], 300)}");
+            sb.AppendLine($"  ref: {l["ref"]}");
+        }
+        if (rows.Count == 0) sb.AppendLine("None.");
+    }
+
     // ---------------------------------------------------------------- locate
 
     [McpServerTool(Name = "locate_session", ReadOnly = true), Description(

@@ -19,13 +19,23 @@ builder.Services.AddSingleton(sp =>
         IndexThinking = builder.Configuration.GetValue("Archive:IndexThinking", true),
     };
     var turns = sp.GetRequiredService<Turns>();
-    indexer.SessionsChanged += sessions => turns.Rebuild(sessions);
+    var loops = sp.GetRequiredService<OpenLoops>();
+    indexer.SessionsChanged += sessions => { turns.Rebuild(sessions); loops.Detect(sessions); };
     indexer.ClearDerived += turns.Clear;
-    // A database indexed before turns existed: build them once.
+    indexer.ClearDerived += loops.Clear;
+    // A database indexed before turns or open loops existed: build them once.
     if (db.Count("SELECT COUNT(*) FROM turns") == 0)
         turns.Rebuild(db.Query("SELECT id FROM sessions").Select(r => (string)r["id"]!));
+    if (db.Get("loops_built") != "2") // 2: created is the time a loop arose, not the time it was detected
+    {
+        loops.Clear();
+        loops.Detect(db.Query("SELECT id FROM sessions WHERE kind='main'").Select(r => (string)r["id"]!));
+        db.Set("loops_built", "2");
+    }
     return indexer;
 });
+builder.Services.AddSingleton(sp => new OpenLoops(db, paths, builder.Configuration) { Live = () => sp.GetRequiredService<LiveSessions>().SessionIds });
+builder.Services.AddSingleton<Digest>();
 builder.Services.AddSingleton<Markdown>();
 builder.Services.AddSingleton<Herdr>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<Herdr>());
@@ -37,7 +47,13 @@ builder.Services.AddSingleton(sp =>
     return purger;
 });
 builder.Services.AddSingleton<Archiver>();
-builder.Services.AddHostedService(sp => sp.GetRequiredService<Archiver>());
+builder.Services.AddHostedService(sp =>
+{
+    var archiver = sp.GetRequiredService<Archiver>();
+    var loops = sp.GetRequiredService<OpenLoops>();
+    archiver.Scanned += (_, _) => loops.DetectRecent(); // "interrupted" depends on idle time, not only on new lines
+    return archiver;
+});
 builder.Services.AddMcpServer(o => o.ServerInstructions = ArchiveTools.Instructions)
     .WithHttpTransport(o => o.Stateless = true).WithToolsFromAssembly();
 

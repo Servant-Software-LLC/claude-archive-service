@@ -35,7 +35,7 @@ public class McpTests : IClassFixture<AppFactory>
     {
         await using var c = await Client();
         var tools = await c.ListToolsAsync();
-        Assert.Superset(new HashSet<string> { "get_status", "search_messages", "list_sessions", "list_projects", "read_session", "read_message", "search_prompts", "recent_activity", "find_source", "locate_session" },
+        Assert.Superset(new HashSet<string> { "get_status", "search_messages", "list_sessions", "list_projects", "read_session", "read_message", "search_prompts", "recent_activity", "find_source", "locate_session", "get_digest", "list_open_loops" },
             tools.Select(t => t.Name).ToHashSet());
         var search = tools.Single(t => t.Name == "search_messages");
         Assert.Contains("FTS5", search.Description);
@@ -46,7 +46,7 @@ public class McpTests : IClassFixture<AppFactory>
     public async Task Answers_which_session_discussed_a_topic_and_what_was_decided()
     {
         await using var c = await Client();
-        Assert.Contains("Sessions: 1 main", await Call(c, "get_status"));
+        Assert.Matches(@"Sessions: \d+ main", await Call(c, "get_status")); // the app is shared: other tests add sessions
 
         // Which session did we discuss widget logs in?
         var hits = await Call(c, "search_messages", new() { ["query"] = "widget logs", ["group_by_session"] = true });
@@ -91,6 +91,26 @@ public class McpTests : IClassFixture<AppFactory>
         await using var c = await Client();
         var text = await Call(c, "locate_session", new() { ["session"] = Fixtures.Session });
         Assert.Contains($"claude --resume {Fixtures.Session}", text);
+    }
+
+    [Fact]
+    public async Task Digest_and_open_loops_answer()
+    {
+        await using var c = await Client();
+        _app.Env.Write(TestEnv.SessionRel(Fixtures.OfferSession), Fixtures.OfferTranscript());
+        var http = _app.CreateClient();
+        for (var i = 0; i < 200 && (await http.GetStringAsync("/api/loops?status=all")).Length < 3; i++)
+        {
+            await http.PostAsync("/api/rescan", null);
+            await Task.Delay(50);
+        }
+        var digest = await Call(c, "get_digest", new() { ["since"] = "2020-01-01" });
+        Assert.Contains("## Sessions awaiting a reply", digest);
+        Assert.Contains("repo:", digest);
+        var loops = await Call(c, "list_open_loops", new() { ["status"] = "all" });
+        Assert.Contains("possible offer: Want me to add a cron job?", loops);
+        Assert.Contains(Fixtures.OfferSession + "/a-offer", loops);
+        Assert.Contains("ref: http://localhost", loops);
     }
 
     [Fact]

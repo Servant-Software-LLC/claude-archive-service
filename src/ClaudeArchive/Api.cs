@@ -188,6 +188,26 @@ static class Api
         app.MapPost("/api/session/{id}/open", async (string id, Herdr herdr) =>
             !Guid.TryParse(id, out _) ? Results.BadRequest("Not a session id") : Reply(await Task.Run(() => herdr.Open(id))));
 
+        // ---- Digest, open loops, saved searches ----
+
+        app.MapGet("/api/digest", (HttpRequest req, Digest digest, string? since) => digest.Build(BaseUrl(req), Since(since)));
+        app.MapPost("/api/digest/seen", (Digest digest) => { digest.MarkAllSeen(); return Results.NoContent(); });
+
+        app.MapGet("/api/loops", (HttpRequest req, Digest digest, string? status, string? project, string? kind) =>
+            digest.Loops(BaseUrl(req), status == "all" ? null : status ?? "open", project, kind is { Length: > 0 } k ? k.Split(',') : null, null, 500));
+        app.MapPost("/api/loops/{id:long}", (long id, LoopUpdate body, Digest digest) =>
+            digest.SetLoopStatus(id, body.Status) ? Results.NoContent() : Results.BadRequest("status must be open, resolved or dismissed, for a loop that exists"));
+
+        app.MapGet("/api/saved-searches", (HttpRequest req, Digest digest) => digest.SavedSearches(BaseUrl(req)));
+        app.MapPost("/api/saved-searches", (SavedSearchRequest body, Digest digest) =>
+            string.IsNullOrWhiteSpace(body.Q) ? Results.BadRequest("q is required")
+                : Results.Ok(new { id = digest.SaveSearch(string.IsNullOrWhiteSpace(body.Name) ? body.Q : body.Name, body.Q, body.Project, body.Kind) }));
+        app.MapDelete("/api/saved-searches/{id:long}", (long id) =>
+            db.Exec("DELETE FROM saved_searches WHERE id=$i", ("$i", id)) > 0 ? Results.NoContent() : Results.NotFound());
+        app.MapPost("/api/saved-searches/{id:long}/seen", (long id) =>
+            db.Exec("UPDATE saved_searches SET seen_until=$t WHERE id=$i", ("$t", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0), ("$i", id)) > 0
+                ? Results.NoContent() : Results.NotFound());
+
         // ---- Recent feed ----
 
         RecentFilter Recent(string? q, string? project, string? since, string? before, bool? live_only, bool? subagents, string? group,
@@ -249,3 +269,5 @@ static class Api
 }
 
 sealed record FindSourceRequest(string Text, int? Limit);
+sealed record LoopUpdate(string Status);
+sealed record SavedSearchRequest(string? Name, string Q, string? Project, string? Kind);

@@ -247,4 +247,28 @@ public class HttpTests : IClassFixture<AppFactory>
         var live = await c.GetFromJsonAsync<JsonElement>("/api/live");
         Assert.False(live.GetProperty("enabled").GetBoolean()); // the test host disables herdr
     }
+
+    [Fact]
+    public async Task Digest_loops_and_saved_searches_over_http()
+    {
+        var c = await Indexed();
+        _app.Env.Write(TestEnv.SessionRel(Fixtures.OfferSession), Fixtures.OfferTranscript());
+        for (var i = 0; i < 200 && (await c.GetStringAsync("/api/loops?status=all")).Length < 3; i++)
+        {
+            await c.PostAsync("/api/rescan", null);
+            await Task.Delay(50);
+        }
+        var digest = await c.GetFromJsonAsync<JsonElement>("/api/digest?since=2020-01-01");
+        Assert.True(digest.GetProperty("activity").GetArrayLength() > 0);
+        var loops = await c.GetFromJsonAsync<JsonElement>("/api/loops?status=all");
+        var offer = loops.EnumerateArray().First(l => l.GetProperty("kind").GetString() == "offer");
+        Assert.Equal(Fixtures.OfferSession, offer.GetProperty("session_id").GetString());
+        Assert.Equal(HttpStatusCode.NoContent, (await c.PostAsJsonAsync($"/api/loops/{offer.GetProperty("id").GetInt64()}", new { status = "dismissed" })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await c.PostAsJsonAsync($"/api/loops/{offer.GetProperty("id").GetInt64()}", new { status = "done" })).StatusCode);
+        var saved = await (await c.PostAsJsonAsync("/api/saved-searches", new { q = "widget" })).Content.ReadFromJsonAsync<JsonElement>();
+        var id = saved.GetProperty("id").GetInt64();
+        Assert.Contains((await c.GetFromJsonAsync<JsonElement>("/api/saved-searches")).EnumerateArray(), s => s.GetProperty("id").GetInt64() == id);
+        Assert.Equal(HttpStatusCode.NoContent, (await c.PostAsync("/api/digest/seen", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await c.DeleteAsync($"/api/saved-searches/{id}")).StatusCode);
+    }
 }

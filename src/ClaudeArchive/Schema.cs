@@ -79,6 +79,23 @@ static class Schema
           DELETE FROM messages_tri WHERE rowid = old.rowid;
         END;
 
+        -- Open loops: things left unfinished. Heuristic ones are leads, recomputed from each session's final turn.
+        CREATE TABLE IF NOT EXISTS open_loops(
+          id INTEGER PRIMARY KEY, session_id TEXT NOT NULL,
+          source TEXT NOT NULL,                -- heuristic | ai
+          kind TEXT NOT NULL,                  -- unanswered_question | todo | question | offer | interrupted | follow_up | blocked
+          text TEXT NOT NULL, ref_uuid TEXT, turn_uuid TEXT,
+          created REAL NOT NULL, status TEXT NOT NULL DEFAULT 'open',  -- open | resolved | dismissed
+          resolved_at REAL, norm_text TEXT,
+          detected REAL,                       -- when the archive noticed it; created is when it arose in the session
+          UNIQUE(session_id, source, kind, ref_uuid));
+        CREATE INDEX IF NOT EXISTS ix_open_loops_status ON open_loops(status, created);
+
+        -- The Digest's saved searches. seen_until moves on "mark seen".
+        CREATE TABLE IF NOT EXISTS saved_searches(
+          id INTEGER PRIMARY KEY, name TEXT NOT NULL, q TEXT NOT NULL, project TEXT, kind TEXT,
+          seen_until REAL NOT NULL, created REAL NOT NULL);
+
         -- Every prompt the user typed (history.jsonl), including for sessions whose transcript is long gone.
         CREATE TABLE IF NOT EXISTS prompts(
           rowid INTEGER PRIMARY KEY, ts REAL NOT NULL, session_id TEXT, project TEXT, text TEXT NOT NULL,
@@ -122,6 +139,7 @@ static class Schema
     [
         ("files_seen", "rewrites", "INTEGER NOT NULL DEFAULT 0"),
         ("sessions", "parent_tool_use_id", "TEXT"),  // the Task/Agent tool call that started a subagent
+        ("open_loops", "detected", "REAL"),
     ];
 
     public static void Migrate(SqliteConnection c)

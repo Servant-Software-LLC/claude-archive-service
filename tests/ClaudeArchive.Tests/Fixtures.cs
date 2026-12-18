@@ -11,6 +11,13 @@ static class Fixtures
 
     public static byte[] Bytes(string name) => System.Text.Encoding.UTF8.GetBytes(Line(name).TrimEnd('\n'));
 
+    /// <summary>A short session whose final reply ends in an offer: one heuristic open loop.</summary>
+    public const string OfferSession = "eeeeeeee-0000-0000-0000-000000000005";
+
+    public static string OfferTranscript() =>
+        Line("user-prompt").Replace("\"u-prompt\"", "\"u-offer\"") + Line("assistant-text").Replace("\"a-text\"", "\"a-offer\"").Replace("msg_2", "msg_offer")
+            .Replace("widget", "sprocket"); // its own topic, so searches for the main fixture never land here
+
     /// <summary>A whole session, in the order Claude Code writes it.</summary>
     public static readonly string[] SessionOrder =
     [
