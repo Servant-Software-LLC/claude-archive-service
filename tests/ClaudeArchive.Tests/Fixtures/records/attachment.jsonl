@@ -1,0 +1,1 @@
+{"type":"attachment","uuid":"att-1","sessionId":"aaaaaaaa-0000-0000-0000-000000000001","cwd":"/Users/test/repo","gitBranch":"main","version":"2.1.352","entrypoint":"cli","userType":"external","isSidechain":false,"attachment":{"type":"hook_system_message","content":"hello"},"timestamp":"2026-12-01T10:00:00.100Z"}

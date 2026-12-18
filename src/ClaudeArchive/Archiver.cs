@@ -4,7 +4,7 @@ namespace ClaudeArchive;
 /// Keeps the mirror current: a scan at startup (a laptop that slept catches up), a scan a few seconds after any
 /// change under projects/ or to history.jsonl, and a full rescan every few minutes in case the watcher missed one.
 /// </summary>
-sealed class Archiver(ArchivePaths paths, Mirror mirror, IConfiguration config, ILogger<Archiver> log) : BackgroundService
+sealed class Archiver(ArchivePaths paths, Mirror mirror, Indexer indexer, IConfiguration config, ILogger<Archiver> log) : BackgroundService
 {
     readonly SemaphoreSlim _trigger = new(0);
     readonly List<FileSystemWatcher> _watchers = [];
@@ -23,6 +23,13 @@ sealed class Archiver(ArchivePaths paths, Mirror mirror, IConfiguration config, 
 
     /// <summary>Ask for a scan now (POST /api/rescan). Returns at once; the scan runs in the background.</summary>
     public void Trigger() => _trigger.Release();
+
+    volatile bool _reindex;
+
+    /// <summary>Ask for a full re-parse from the mirror (POST /api/reindex), done by the background loop.</summary>
+    public void RequestReindex() { _reindex = true; Trigger(); }
+
+    public bool Reindexing { get; private set; }
 
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
@@ -45,6 +52,13 @@ sealed class Archiver(ArchivePaths paths, Mirror mirror, IConfiguration config, 
             var result = mirror.Scan(ct);
             Last = result;
             LastError = null;
+            if (_reindex)
+            {
+                _reindex = false;
+                Reindexing = true;
+                try { indexer.Reindex(ct); } finally { Reindexing = false; }
+            }
+            else indexer.Run(ct);
             Scanned?.Invoke(result, ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }

@@ -1,0 +1,1 @@
+{"type":"system","subtype":"local_command","uuid":"s-local","sessionId":"aaaaaaaa-0000-0000-0000-000000000001","cwd":"/Users/test/repo","gitBranch":"main","version":"2.1.352","entrypoint":"cli","userType":"external","isSidechain":false,"isMeta":true,"content":"<local-command-stdout>ok</local-command-stdout>","level":"info","timestamp":"2026-12-01T10:00:06.000Z"}

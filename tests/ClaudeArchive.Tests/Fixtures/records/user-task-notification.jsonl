@@ -1,0 +1,1 @@
+{"type":"user","uuid":"u-task","sessionId":"aaaaaaaa-0000-0000-0000-000000000001","cwd":"/Users/test/repo","gitBranch":"main","version":"2.1.352","entrypoint":"cli","userType":"external","isSidechain":false,"timestamp":"2026-12-01T10:00:00.700Z","message":{"role":"user","content":"<task-notification>background task finished</task-notification>"}}

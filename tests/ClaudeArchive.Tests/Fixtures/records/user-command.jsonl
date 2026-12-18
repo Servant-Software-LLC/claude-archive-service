@@ -1,0 +1,1 @@
+{"type":"user","uuid":"u-cmd","sessionId":"aaaaaaaa-0000-0000-0000-000000000001","cwd":"/Users/test/repo","gitBranch":"main","version":"2.1.352","entrypoint":"cli","userType":"external","isSidechain":false,"timestamp":"2026-12-01T10:00:00.600Z","message":{"role":"user","content":"<command-name>/clear</command-name>\n<command-message>clear</command-message>"}}

@@ -1,3 +1,5 @@
+using Microsoft.Data.Sqlite;
+
 namespace ClaudeArchive;
 
 static class Schema
@@ -5,7 +7,7 @@ static class Schema
     public const string Sql = """
         CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 
-        -- Phase 1: the raw mirror. One row per source file (path relative to the Claude root).
+        -- The raw mirror. One row per source file (path relative to the Claude root).
         CREATE TABLE IF NOT EXISTS files_seen(
           path TEXT PRIMARY KEY,
           size INTEGER NOT NULL,            -- source size at the last scan
@@ -14,12 +16,92 @@ static class Schema
           offset INTEGER NOT NULL,          -- bytes mirrored so far (the mirror file's length)
           first_seen REAL NOT NULL,
           updated REAL NOT NULL,
-          source_deleted_at REAL);          -- set when the source disappeared; the mirror keeps the file
+          source_deleted_at REAL,           -- set when the source disappeared; the mirror keeps the file
+          rewrites INTEGER NOT NULL DEFAULT 0);  -- times the source was rewritten (the index re-reads the file)
         CREATE TABLE IF NOT EXISTS scan_runs(
           id INTEGER PRIMARY KEY, started REAL NOT NULL, finished REAL,
           files INTEGER, changed INTEGER, appended INTEGER, rewritten INTEGER, deleted INTEGER,
           mirror_bytes INTEGER, errors TEXT);
         -- Deliberate deletions. A purged path is not mirrored again unless its source changes afterwards.
         CREATE TABLE IF NOT EXISTS purged(path TEXT PRIMARY KEY, purged_at REAL NOT NULL);
+
+        -- The index, rebuilt from the mirror by POST /api/reindex.
+        CREATE TABLE IF NOT EXISTS projects(
+          id INTEGER PRIMARY KEY, encoded_dir TEXT UNIQUE NOT NULL, cwd TEXT, display_name TEXT);
+        CREATE TABLE IF NOT EXISTS sessions(
+          id TEXT PRIMARY KEY,                 -- sessionId, or agent-<agentId> for a subagent
+          project_id INTEGER, parent_session_id TEXT, agent_id TEXT,
+          kind TEXT NOT NULL DEFAULT 'main',   -- main | subagent
+          title TEXT, custom_title TEXT, ai_title TEXT, agent_name TEXT, agent_type TEXT,
+          first_prompt TEXT, last_prompt TEXT,
+          cwd TEXT, git_branch TEXT, cc_version TEXT, entrypoint TEXT,
+          models TEXT, prs TEXT,               -- JSON arrays
+          started_at REAL, ended_at REAL,
+          message_count INTEGER NOT NULL DEFAULT 0, prompt_count INTEGER NOT NULL DEFAULT 0,
+          input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0,
+          cache_read_tokens INTEGER NOT NULL DEFAULT 0, cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+          last_message_id TEXT,                -- usage is counted once per API message
+          raw_path TEXT, source_deleted_at REAL, updated_at REAL);
+        CREATE INDEX IF NOT EXISTS ix_sessions_project ON sessions(project_id, ended_at);
+        CREATE INDEX IF NOT EXISTS ix_sessions_updated ON sessions(updated_at);
+        CREATE INDEX IF NOT EXISTS ix_sessions_parent ON sessions(parent_session_id);
+        CREATE TABLE IF NOT EXISTS messages(
+          rowid INTEGER PRIMARY KEY, session_id TEXT NOT NULL, uuid TEXT NOT NULL, block INTEGER NOT NULL,
+          parent_uuid TEXT, ts REAL,
+          role TEXT NOT NULL,                  -- user | assistant | system
+          kind TEXT NOT NULL,                  -- text | thinking | tool_use | tool_result | compact | compact_boundary | image | system
+          tool_name TEXT, tool_use_id TEXT, text TEXT NOT NULL,
+          is_sidechain INTEGER NOT NULL DEFAULT 0, is_meta INTEGER NOT NULL DEFAULT 0,
+          is_prompt INTEGER NOT NULL DEFAULT 0, is_error INTEGER NOT NULL DEFAULT 0,
+          raw_offset INTEGER,
+          UNIQUE(session_id, uuid, block));
+        CREATE INDEX IF NOT EXISTS ix_messages_session ON messages(session_id, ts);
+        CREATE INDEX IF NOT EXISTS ix_messages_uuid ON messages(uuid);
+        CREATE INDEX IF NOT EXISTS ix_messages_tool_use ON messages(tool_use_id);
+        CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+          text, tool_name, content='messages', content_rowid='rowid', tokenize='porter unicode61');
+        CREATE TRIGGER IF NOT EXISTS messages_ai AFTER INSERT ON messages BEGIN
+          INSERT INTO messages_fts(rowid, text, tool_name) VALUES (new.rowid, new.text, new.tool_name);
+        END;
+        CREATE TRIGGER IF NOT EXISTS messages_ad AFTER DELETE ON messages BEGIN
+          INSERT INTO messages_fts(messages_fts, rowid, text, tool_name) VALUES ('delete', old.rowid, old.text, old.tool_name);
+        END;
+
+        -- Every prompt the user typed (history.jsonl), including for sessions whose transcript is long gone.
+        CREATE TABLE IF NOT EXISTS prompts(
+          rowid INTEGER PRIMARY KEY, ts REAL NOT NULL, session_id TEXT, project TEXT, text TEXT NOT NULL,
+          UNIQUE(ts, session_id));
+        CREATE VIRTUAL TABLE IF NOT EXISTS prompts_fts USING fts5(
+          text, content='prompts', content_rowid='rowid', tokenize='porter unicode61');
+        CREATE TRIGGER IF NOT EXISTS prompts_ai AFTER INSERT ON prompts BEGIN
+          INSERT INTO prompts_fts(rowid, text) VALUES (new.rowid, new.text);
+        END;
+        CREATE TRIGGER IF NOT EXISTS prompts_ad AFTER DELETE ON prompts BEGIN
+          INSERT INTO prompts_fts(prompts_fts, rowid, text) VALUES ('delete', old.rowid, old.text);
+        END;
+
+        -- How far the index has read each mirrored JSONL file.
+        CREATE TABLE IF NOT EXISTS ingested(path TEXT PRIMARY KEY, offset INTEGER NOT NULL, rewrites INTEGER NOT NULL, session_id TEXT);
+        CREATE TABLE IF NOT EXISTS parse_errors(id INTEGER PRIMARY KEY, path TEXT NOT NULL, offset INTEGER, error TEXT, created REAL NOT NULL);
+        CREATE TABLE IF NOT EXISTS record_types(type TEXT PRIMARY KEY, count INTEGER NOT NULL, unknown INTEGER NOT NULL, last_version TEXT);
         """;
+
+    /// <summary>Columns added after a table first shipped. CREATE TABLE IF NOT EXISTS does not add them to an old database.</summary>
+    static readonly (string Table, string Column, string Ddl)[] AddedColumns =
+    [
+        ("files_seen", "rewrites", "INTEGER NOT NULL DEFAULT 0"),
+    ];
+
+    public static void Migrate(SqliteConnection c)
+    {
+        foreach (var (table, column, ddl) in AddedColumns)
+        {
+            using var info = c.CreateCommand();
+            info.CommandText = $"SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = '{column}'";
+            if (Convert.ToInt64(info.ExecuteScalar()) > 0) continue;
+            using var alter = c.CreateCommand();
+            alter.CommandText = $"ALTER TABLE {table} ADD COLUMN {column} {ddl}";
+            alter.ExecuteNonQuery();
+        }
+    }
 }

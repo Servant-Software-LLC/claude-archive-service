@@ -11,9 +11,29 @@ var staleTail = TimeSpan.FromMinutes(builder.Configuration.GetValue("Archive:Sta
 builder.Services.AddSingleton(paths);
 builder.Services.AddSingleton(db);
 builder.Services.AddSingleton(sp => new Mirror(paths, db, staleTail, sp.GetRequiredService<ILogger<Mirror>>()));
-builder.Services.AddSingleton<Purger>();
+builder.Services.AddSingleton(sp => new Indexer(paths, db, sp.GetRequiredService<ILogger<Indexer>>())
+{
+    IndexThinking = builder.Configuration.GetValue("Archive:IndexThinking", true),
+});
+builder.Services.AddSingleton<Markdown>();
+builder.Services.AddSingleton<LiveSessions>();
+builder.Services.AddSingleton(sp =>
+{
+    var purger = ActivatorUtilities.CreateInstance<Purger>(sp);
+    purger.SessionPurged += id => db.DeleteSession(id);
+    return purger;
+});
 builder.Services.AddSingleton<Archiver>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<Archiver>());
+
+// CLI: `dotnet run -- reindex` re-parses everything from the mirror and exits.
+if (args is ["reindex", ..])
+{
+    using var cli = builder.Build();
+    var r = cli.Services.GetRequiredService<Indexer>().Reindex();
+    Console.WriteLine($"Reindexed {r.Files} files: {r.Lines} lines, {r.Messages} messages, {r.Errors} errors");
+    return;
+}
 
 // CLI: `dotnet run -- purge --session <id> | --project <encoded-dir> | --older-than <days>` runs once and exits.
 if (args is ["purge", ..])
@@ -42,7 +62,9 @@ app.Use(async (ctx, next) =>
 app.UseDefaultFiles();
 app.UseStaticFiles();
 
-app.MapGet("/api/status", (Archiver archiver, IConfiguration config) => Status.Build(paths, db, archiver, config));
+app.MapGet("/api/status", (Archiver archiver, Indexer indexer, IConfiguration config) => Status.Build(paths, db, archiver, indexer, config));
+
+Api.Map(app);
 
 app.MapPost("/api/rescan", (Archiver archiver) => { archiver.Trigger(); return Results.Accepted(); });
 

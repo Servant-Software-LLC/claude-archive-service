@@ -125,7 +125,7 @@ public class MirrorTests
     }
 
     [Fact]
-    public void A_concurrent_reader_never_sees_a_partial_line()
+    public async Task A_concurrent_reader_never_sees_a_partial_line()
     {
         using var env = new TestEnv();
         env.Write(Rel, "");
@@ -156,7 +156,7 @@ public class MirrorTests
                     try { JsonDocument.Parse(l).Dispose(); } catch (JsonException) { lock (failures) failures.Add(l); }
             }
         });
-        Task.WaitAll(writer, scanner, reader);
+        await Task.WhenAll(writer, scanner, reader);
 
         Assert.Empty(failures);
         Assert.Equal(File.ReadAllText(env.Src(Rel)), File.ReadAllText(env.Raw(Rel)));

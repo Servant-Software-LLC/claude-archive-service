@@ -11,7 +11,19 @@ sealed partial class Db
     {
         _cs = new SqliteConnectionStringBuilder { DataSource = path, Pooling = true, DefaultTimeout = 30 }.ToString();
         Exec("PRAGMA journal_mode=WAL;");
-        Exec(Schema.Sql);
+        using (var c = Open())
+        {
+            // A database from an older version: add new columns before the schema creates indexes on them.
+            using (var probe = c.CreateCommand())
+            {
+                probe.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='files_seen'";
+                if (Convert.ToInt64(probe.ExecuteScalar()) > 0) Schema.Migrate(c);
+            }
+            using var cmd = c.CreateCommand();
+            cmd.CommandText = Schema.Sql;
+            cmd.ExecuteNonQuery();
+            Schema.Migrate(c);
+        }
     }
 
     public SqliteConnection Open()

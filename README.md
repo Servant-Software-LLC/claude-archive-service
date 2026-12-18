@@ -39,6 +39,24 @@ Linux works for development and CI. There is no systemd unit yet.
 - **Append-only detection.** For each file, the service tracks its size, its modification time and its first 4 KB. A file that grew with an unchanged head is appended from the last offset. A file that shrank or whose head changed was rewritten: the previous mirror copy is kept as `<name>.superseded-<utc>`, and the new content replaces it.
 - **Never read or stored:** `sessions/*.key`, peer tokens, and anything outside `projects/` and `history.jsonl`.
 
+## The index
+
+After each scan, new lines in the mirror are parsed into SQLite (`data/archive.db`) with an FTS5 full-text index. The index is built from the mirror, never from the source, so it can always be rebuilt: `POST /api/reindex`, or `dotnet run --project src/ClaudeArchive -- reindex`.
+
+- **What is indexed:** prompts, Claude's replies, thinking (hidden from results unless asked for), one line per tool call (`Bash: git status`), tool results (cut to 4 KB), compaction boundaries and summaries, and system notes (as meta). Subagent transcripts become sessions of their own, linked to their parent. Every prompt in `history.jsonl` is imported too, including prompts whose transcript was pruned before the archive existed.
+- **What is not:** `api-request`, `api-request-route`, `session-owner` and `file-history-*` records. They stay in the raw mirror only.
+- **Redaction.** Text is redacted before it is indexed: keys and tokens (AWS, GitHub, Anthropic, OpenAI, Slack, Google), JWTs, bearer tokens, PEM private keys, and passwords in connection strings, URLs and `password=` settings become `[REDACTED:<kind>]`. The raw mirror is a verbatim copy and is not redacted; `/raw/{session}` redacts on the way out.
+- **Session summaries.** Title (custom title, then agent name, then Claude Code's AI title, then the first prompt), project, branch, Claude Code version, models, linked PRs, prompt and record counts, and tokens (counted once per API message, although Claude Code repeats usage on every content block).
+- **Schema drift.** Record types the parser does not know and lines it cannot parse are counted, never fatal, and reported by `/api/status` with the Claude Code version that wrote them.
+
+## Search syntax
+
+`q` is FTS5 syntax: words are ANDed (`docker compose`), `"exact phrase"`, `OR`, `NOT`, `prefix*`, `NEAR(a b, 5)`. A query that is not valid FTS5 (`C#`, `"unbalanced`, `foo-bar.`) is searched again as quoted literal words instead of failing. Stemming is on: `rotate` finds `rotating`.
+
+## Refs
+
+Every search hit carries a `ref`: `http://localhost:5176/s/<session>/<uuid>`. Fetched with curl or by an agent, a ref returns markdown: the session header and the message with 8 records either side, the target marked ►, and a ref on every message so a reader can keep going. `?n=20` widens the window and `?full=true` includes tool results and thinking. `/s/<session>` returns the whole session (condensed, paged with `?offset=&limit=`). A browser opening a ref gets the dashboard instead.
+
 ## Reading the raw mirror (contract version 1)
 
 Other local tools may read the mirror directly. It works when the service is down and needs no port. This contract is versioned, and a breaking change bumps the version.
@@ -84,9 +102,17 @@ dotnet run --project src/ClaudeArchive -- purge --older-than <days>
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /api/status` | Contract version, data dir, last scan (files, changes, errors), files tracked, sessions archived, sessions only in the archive, coverage floor |
+| `GET /api/status` | Contract version, data dir, last scan (files, changes, errors), files tracked, sessions archived, sessions only in the archive, coverage floor, index counts and lag, parse errors, unknown record types, Claude Code versions seen |
 | `POST /api/rescan` | Scan now |
 | `POST /api/purge` | Deliberate deletion (see above) |
+| `POST /api/reindex` | Rebuild the index from the mirror |
+| `GET /api/search` | Full-text search. `q`, `project`, `session`, `from`, `to` (`yyyy-MM-dd` or ISO), `role` (`user`, `assistant`, `system`), `kind` (`text`, `thinking`, `tool_use`, `tool_result`, `compact`, …), `branch`, `model`, `meta=true`, `thinking=true`, `subagents=false`, `live_only=true`, `sort=recent`, `limit`, `offset` |
+| `GET /api/sessions` | Session summaries, newest first. `project`, `from`, `to`, `q` (title or first prompt), `kind` (`main`, `subagent`, `all`), `branch`, `live_only`, `limit`, `offset`. `changed_since=<unix seconds>` returns sessions whose `updated_at` is later, oldest change first, for consumers that sync incrementally |
+| `GET /api/session/{id}` | One session: summary, subagents, and messages (`offset`, `limit`, `condensed=true`) |
+| `GET /api/projects` | Projects with session counts and last activity |
+| `GET /api/prompts` | Typed prompts from `history.jsonl`. `q`, `project`, `limit` |
+| `GET /s/{session}`, `GET /s/{session}/{uuid}` | Refs (see above) |
+| `GET /raw/{session}` | The archived transcript as JSONL, redacted line by line |
 
 The service listens on localhost only. Host filtering blocks DNS-rebinding reads, and an Origin check blocks cross-site writes.
 

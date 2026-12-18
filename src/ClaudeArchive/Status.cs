@@ -12,7 +12,7 @@ static class Security
 
 static class Status
 {
-    public static object Build(ArchivePaths paths, Db db, Archiver archiver, IConfiguration config)
+    public static object Build(ArchivePaths paths, Db db, Archiver archiver, Indexer indexer, IConfiguration config)
     {
         var lastRun = db.Query("SELECT started, finished, files, changed, appended, rewritten, deleted, mirror_bytes, errors FROM scan_runs ORDER BY id DESC LIMIT 1").FirstOrDefault();
         if (lastRun?["errors"] is string e) lastRun["errors"] = JsonSerializer.Deserialize<List<string>>(e);
@@ -33,6 +33,22 @@ static class Status
             coverage_floor = db.Scalar(MainTranscript("MIN(mtime)")) is long ms
                 ? DateTimeOffset.FromUnixTimeMilliseconds(ms).UtcDateTime : (DateTime?)null,
             cleanup_period_days = cleanup,
+            indexing = indexer.Running,
+            reindexing = archiver.Reindexing,
+            index = new
+            {
+                sessions = db.Count("SELECT COUNT(*) FROM sessions WHERE kind='main'"),
+                subagents = db.Count("SELECT COUNT(*) FROM sessions WHERE kind='subagent'"),
+                messages = db.Count("SELECT COUNT(*) FROM messages"),
+                prompts = db.Count("SELECT COUNT(*) FROM prompts"),
+                // Mirrored JSONL bytes not yet indexed (should be 0 a moment after a scan).
+                lag_bytes = db.Count("SELECT COALESCE(SUM(f.offset - COALESCE(i.offset, 0)), 0) FROM files_seen f LEFT JOIN ingested i ON i.path = f.path WHERE f.path LIKE '%.jsonl'"),
+                prompts_without_transcript = db.Count("SELECT COUNT(DISTINCT session_id) FROM prompts WHERE session_id IS NOT NULL AND session_id NOT IN (SELECT id FROM sessions)"),
+            },
+            parse_errors = db.Query("SELECT path, offset, error, created FROM parse_errors ORDER BY id DESC LIMIT 20"),
+            parse_error_count = db.Count("SELECT COUNT(*) FROM parse_errors"),
+            unknown_record_types = db.Query("SELECT type, count, last_version FROM record_types WHERE unknown = 1 ORDER BY count DESC"),
+            claude_code_versions = db.Query("SELECT cc_version AS version, COUNT(*) AS sessions, MAX(ended_at) AS last_seen FROM sessions WHERE cc_version IS NOT NULL GROUP BY cc_version ORDER BY last_seen DESC LIMIT 10"),
         };
     }
 

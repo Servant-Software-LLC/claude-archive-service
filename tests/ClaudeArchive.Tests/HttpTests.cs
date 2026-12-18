@@ -69,4 +69,105 @@ public class HttpTests : IClassFixture<AppFactory>
         var res = await _app.CreateClient().PostAsJsonAsync("/api/purge", new { session = "../../etc" });
         Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
     }
+
+    /// <summary>Write the fixture session and wait until the background loop has mirrored and indexed it.</summary>
+    async Task<HttpClient> Indexed()
+    {
+        var c = _app.CreateClient();
+        var rel = TestEnv.SessionRel(Fixtures.Session);
+        if (!File.Exists(_app.Env.Src(rel))) _app.Env.Write(rel, Fixtures.FullSession());
+        for (var i = 0; i < 200; i++)
+        {
+            await c.PostAsync("/api/rescan", null);
+            var st = await c.GetFromJsonAsync<JsonElement>("/api/status");
+            if (st.GetProperty("index").GetProperty("sessions").GetInt64() > 0) return c;
+            await Task.Delay(50);
+        }
+        throw new TimeoutException("The session was never indexed");
+    }
+
+    [Fact]
+    public async Task Search_returns_hits_with_refs()
+    {
+        var c = await Indexed();
+        var hits = await c.GetFromJsonAsync<JsonElement>("/api/search?q=widget");
+        Assert.True(hits.GetArrayLength() > 0);
+        var first = hits[0];
+        Assert.StartsWith("http://localhost/s/" + Fixtures.Session + "/", first.GetProperty("ref").GetString());
+        Assert.Equal("repo", first.GetProperty("project").GetString());
+    }
+
+    [Fact]
+    public async Task Search_with_bad_syntax_still_answers()
+    {
+        var c = await Indexed();
+        var res = await c.GetAsync("/api/search?q=%22widget");
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+    }
+
+    [Fact]
+    public async Task Sessions_projects_and_changed_since()
+    {
+        var c = await Indexed();
+        var sessions = await c.GetFromJsonAsync<JsonElement>("/api/sessions");
+        var s = Assert.Single(sessions.EnumerateArray());
+        Assert.Equal("Widget log rotation", s.GetProperty("title").GetString());
+        var updated = s.GetProperty("updated_at").GetDouble();
+        Assert.Empty((await c.GetFromJsonAsync<JsonElement>($"/api/sessions?changed_since={updated.ToString(System.Globalization.CultureInfo.InvariantCulture)}")).EnumerateArray());
+        Assert.Single((await c.GetFromJsonAsync<JsonElement>("/api/projects")).EnumerateArray());
+        var one = await c.GetFromJsonAsync<JsonElement>($"/api/session/{Fixtures.Session}?condensed=true");
+        Assert.True(one.GetProperty("messages").GetArrayLength() > 0);
+        Assert.False(one.GetProperty("session").TryGetProperty("raw_path", out _));
+    }
+
+    [Fact]
+    public async Task A_message_ref_gives_markdown_with_the_target_marked()
+    {
+        var c = await Indexed();
+        var md = await c.GetStringAsync($"/s/{Fixtures.Session}/a-text?n=2");
+        Assert.Contains("# Widget log rotation", md);
+        Assert.Contains("► Claude", md);
+        Assert.Contains("cron job", md);
+        Assert.Contains($"/s/{Fixtures.Session}/a-tool", md);
+    }
+
+    [Fact]
+    public async Task A_session_ref_gives_markdown_and_a_browser_gets_the_page()
+    {
+        var c = await Indexed();
+        var md = await c.GetStringAsync($"/s/{Fixtures.Session}");
+        Assert.Contains("How do I rotate the widget logs?", md);
+        Assert.Contains("`Bash: logrotate -f /etc/widget.conf`", md);
+        var req = new HttpRequestMessage(HttpMethod.Get, $"/s/{Fixtures.Session}");
+        req.Headers.Add("Accept", "text/html");
+        var res = await c.SendAsync(req);
+        Assert.Equal("text/html", res.Content.Headers.ContentType?.MediaType);
+    }
+
+    [Fact]
+    public async Task Unknown_or_malformed_refs_are_refused()
+    {
+        var c = await Indexed();
+        Assert.Equal(HttpStatusCode.BadRequest, (await c.GetAsync("/s/not-a-session")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await c.GetAsync("/s/bbbbbbbb-0000-0000-0000-000000000000")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await c.GetAsync($"/s/{Fixtures.Session}/no-such-uuid")).StatusCode);
+    }
+
+    [Fact]
+    public async Task Raw_download_is_redacted_and_never_has_credential_records_removed_silently()
+    {
+        var c = await Indexed();
+        var raw = await c.GetStringAsync($"/raw/{Fixtures.Session}");
+        Assert.Contains("hyperdrive-state", raw);
+        Assert.Equal(Fixtures.SessionOrder.Length, raw.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
+    }
+
+    [Fact]
+    public async Task Status_reports_the_index()
+    {
+        var c = await Indexed();
+        var st = await c.GetFromJsonAsync<JsonElement>("/api/status");
+        Assert.Contains(st.GetProperty("unknown_record_types").EnumerateArray(), t => t.GetProperty("type").GetString() == "hyperdrive-state");
+        Assert.True(st.GetProperty("parse_error_count").GetInt64() >= 1);
+    }
 }

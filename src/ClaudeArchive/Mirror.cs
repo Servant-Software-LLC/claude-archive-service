@@ -31,7 +31,7 @@ sealed class Mirror(ArchivePaths paths, Db db, TimeSpan staleTail, ILogger? log 
     sealed class FileState
     {
         public required string Path;
-        public long Size, Mtime, Offset;
+        public long Size, Mtime, Offset, Rewrites;
         public string? HeadHash;
         public double FirstSeen, Updated;
         public double? DeletedAt;
@@ -196,6 +196,7 @@ sealed class Mirror(ArchivePaths paths, Db db, TimeSpan staleTail, ILogger? log 
         {
             Supersede(dst);
             WriteAtomic(dst, bytes.AsSpan(0, cut));
+            state.Rewrites++;
         }
         else if (cut > 0 || mirrorLen < 0)
         {
@@ -278,12 +279,12 @@ sealed class Mirror(ArchivePaths paths, Db db, TimeSpan staleTail, ILogger? log 
     }
 
     Dictionary<string, FileState> LoadStates() =>
-        db.Query("SELECT path, size, mtime, head_hash, offset, first_seen, updated, source_deleted_at FROM files_seen")
+        db.Query("SELECT path, size, mtime, head_hash, offset, first_seen, updated, source_deleted_at, rewrites FROM files_seen")
             .ToDictionary(r => (string)r["path"]!, r => new FileState
             {
                 Path = (string)r["path"]!, Size = (long)r["size"]!, Mtime = (long)r["mtime"]!, HeadHash = r["head_hash"] as string,
                 Offset = (long)r["offset"]!, FirstSeen = (double)r["first_seen"]!, Updated = (double)r["updated"]!,
-                DeletedAt = r["source_deleted_at"] as double?,
+                DeletedAt = r["source_deleted_at"] as double?, Rewrites = (long)r["rewrites"]!,
             }, StringComparer.Ordinal);
 
     void Save(IEnumerable<FileState> dirty) => db.InTransaction((c, tx) =>
@@ -291,11 +292,11 @@ sealed class Mirror(ArchivePaths paths, Db db, TimeSpan staleTail, ILogger? log 
         foreach (var s in dirty)
         {
             using var cmd = Db.Cmd(c, """
-                INSERT INTO files_seen(path, size, mtime, head_hash, offset, first_seen, updated, source_deleted_at)
-                VALUES($p,$s,$m,$h,$o,$f,$u,$d)
+                INSERT INTO files_seen(path, size, mtime, head_hash, offset, first_seen, updated, source_deleted_at, rewrites)
+                VALUES($p,$s,$m,$h,$o,$f,$u,$d,$r)
                 ON CONFLICT(path) DO UPDATE SET size=excluded.size, mtime=excluded.mtime, head_hash=excluded.head_hash,
-                  offset=excluded.offset, updated=excluded.updated, source_deleted_at=excluded.source_deleted_at
-                """, [("$p", s.Path), ("$s", s.Size), ("$m", s.Mtime), ("$h", s.HeadHash), ("$o", s.Offset),
+                  offset=excluded.offset, updated=excluded.updated, source_deleted_at=excluded.source_deleted_at, rewrites=excluded.rewrites
+                """, [("$p", s.Path), ("$s", s.Size), ("$m", s.Mtime), ("$h", s.HeadHash), ("$o", s.Offset), ("$r", s.Rewrites),
                 ("$f", s.FirstSeen), ("$u", s.Updated == 0 ? s.FirstSeen : s.Updated), ("$d", s.DeletedAt)], tx);
             cmd.ExecuteNonQuery();
         }
