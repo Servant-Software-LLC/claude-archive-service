@@ -1,0 +1,86 @@
+using ModelContextProtocol.Client;
+using ModelContextProtocol.Protocol;
+
+namespace ClaudeArchive.Tests;
+
+/// <summary>The MCP server end to end: a real MCP client over the app's HTTP endpoint.</summary>
+public class McpTests : IClassFixture<AppFactory>
+{
+    readonly AppFactory _app;
+    public McpTests(AppFactory app) => _app = app;
+
+    async Task<McpClient> Client()
+    {
+        var http = _app.CreateClient();
+        var rel = TestEnv.SessionRel(Fixtures.Session);
+        if (!File.Exists(_app.Env.Src(rel))) _app.Env.Write(rel, Fixtures.FullSession());
+        for (var i = 0; i < 200 && _app.Services.GetService(typeof(Db)) is Db db && db.Session(Fixtures.Session) == null; i++)
+        {
+            await http.PostAsync("/api/rescan", null);
+            await Task.Delay(50);
+        }
+        var transport = new HttpClientTransport(new HttpClientTransportOptions { Endpoint = new Uri(http.BaseAddress!, "/mcp") }, http);
+        return await McpClient.CreateAsync(transport);
+    }
+
+    static async Task<string> Call(McpClient c, string tool, Dictionary<string, object?>? args = null)
+    {
+        var r = await c.CallToolAsync(tool, args ?? []);
+        Assert.NotEqual(true, r.IsError);
+        return string.Concat(r.Content.OfType<TextContentBlock>().Select(t => t.Text));
+    }
+
+    [Fact]
+    public async Task Lists_the_tools_with_documented_search_syntax()
+    {
+        await using var c = await Client();
+        var tools = await c.ListToolsAsync();
+        Assert.Superset(new HashSet<string> { "get_status", "search_messages", "list_sessions", "list_projects", "read_session", "read_message", "search_prompts" },
+            tools.Select(t => t.Name).ToHashSet());
+        var search = tools.Single(t => t.Name == "search_messages");
+        Assert.Contains("FTS5", search.Description);
+        Assert.Contains("/s/<session>/<uuid>", search.Description);
+    }
+
+    [Fact]
+    public async Task Answers_which_session_discussed_a_topic_and_what_was_decided()
+    {
+        await using var c = await Client();
+        Assert.Contains("Sessions: 1 main", await Call(c, "get_status"));
+
+        // Which session did we discuss widget logs in?
+        var hits = await Call(c, "search_messages", new() { ["query"] = "widget logs", ["group_by_session"] = true });
+        Assert.Contains("Widget log rotation", hits);
+        var reference = hits.Split('\n').First(l => l.TrimStart().StartsWith("ref:")).Trim()["ref: ".Length..];
+
+        // ... and what was decided?
+        var message = await Call(c, "read_message", new() { ["ref"] = reference, ["context"] = 10 });
+        Assert.Contains("►", message);
+        Assert.Contains("logs are rotated", message);
+
+        var session = await Call(c, "read_session", new() { ["session"] = reference });
+        Assert.Contains("`Bash: logrotate -f /etc/widget.conf`", session);
+        Assert.DoesNotContain("rotated 3 files", session); // tool results are left out of the condensed view
+        Assert.Contains("rotated 3 files", await Call(c, "read_session", new() { ["session"] = Fixtures.Session, ["full"] = true }));
+    }
+
+    [Fact]
+    public async Task Browsing_tools_answer()
+    {
+        await using var c = await Client();
+        Assert.Contains("Widget log rotation", await Call(c, "list_sessions", new() { ["project"] = "repo" }));
+        Assert.Contains("repo: 1 sessions", await Call(c, "list_projects"));
+        Assert.Matches(@"^\d+ hits", await Call(c, "search_messages", new() { ["query"] = "widget", ["count_only"] = true }));
+        Assert.Contains("NOTE:", await Call(c, "search_messages", new() { ["query"] = "nonexistentword" }));
+        Assert.Contains("Not a message ref", await Call(c, "read_message", new() { ["ref"] = "../../etc/passwd" }));
+        Assert.Equal("No prompts.", await Call(c, "search_prompts", new() { ["query"] = "widget" }));
+    }
+
+    [Theory]
+    [InlineData("http://localhost:5176/s/aaaaaaaa-0000-0000-0000-000000000001/a-text?n=3", "aaaaaaaa-0000-0000-0000-000000000001", "a-text")]
+    [InlineData("aaaaaaaa-0000-0000-0000-000000000001/u1", "aaaaaaaa-0000-0000-0000-000000000001", "u1")]
+    [InlineData("agent-a1b2", "agent-a1b2", null)]
+    [InlineData("../etc", null, null)]
+    public void Parses_refs(string input, string? session, string? uuid) =>
+        Assert.Equal((session, uuid), ArchiveTools.ParseRef(input));
+}

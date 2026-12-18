@@ -1,0 +1,249 @@
+using System.ComponentModel;
+using System.Text;
+using ModelContextProtocol.Server;
+
+namespace ClaudeArchive;
+
+/// <summary>
+/// MCP tools over the archive. Output is compact text, and every message line carries a ref (a URL that returns markdown)
+/// that read_message accepts. All text comes from the index, which is redacted.
+/// </summary>
+[McpServerToolType]
+static class ArchiveTools
+{
+    public const string Instructions =
+        "Local archive of the user's Claude Code sessions (every project, including transcripts Claude Code has already pruned). " +
+        "Call get_status first: it says how fresh the archive is and its coverage floor, the oldest date it holds. Sessions older " +
+        "than the floor were pruned before the archive existed, so no results there means nothing. search_messages finds where " +
+        "something was discussed; read_message opens a hit's ref with the turns around it; read_session reads a whole session " +
+        "(condensed by default). Text is redacted: [REDACTED:<kind>] marks a removed credential.";
+
+    const string Fts =
+        "FTS5 syntax: words are ANDed; \"exact phrase\"; a OR b; a NOT b; prefix*; NEAR(a b, 5). Case-insensitive and Porter-stemmed " +
+        "(rotate matches rotating). Hyphens and dots separate words, so quote file names, flags and ids: \"appsettings.json\", " +
+        "\"--no-build\". An invalid query is retried with every word quoted, which loses OR/NOT/NEAR/prefix. ";
+
+    const string RefFormat =
+        "A ref is http://localhost:5176/s/<session>/<uuid>: fetch it (or pass it to read_message) for markdown of that message " +
+        "with the records around it. Session ids are GUIDs; a subagent's session id is agent-<id> and names its parent. ";
+
+    static string BaseUrl(IConfiguration cfg) => (cfg["Archive:BaseUrl"] ?? "http://localhost:5176").TrimEnd('/');
+
+    internal static string At(object? unix) => Markdown.When(unix is long l ? (double)l : unix);
+
+    static string Clean(object? s, int max = 300) =>
+        Markdown.OneLine(((s as string) ?? "").Replace('\u0002', '[').Replace('\u0003', ']'), max);
+
+    static string FloorNote(Db db) => db.Scalar("SELECT MIN(started_at) FROM sessions WHERE kind = 'main'") is double floor
+        ? $"NOTE: the archive's oldest session starts {At(floor)}. Sessions Claude Code pruned before the archive existed are not here, " +
+          "so no results before that date means nothing."
+        : "NOTE: nothing is indexed yet; absence of results means nothing.";
+
+    // ---------------------------------------------------------------- status
+
+    [McpServerTool(Name = "get_status", ReadOnly = true), Description(
+        "Call first. How fresh the archive is (last scan, whether one is running, indexing lag), its coverage floor (the oldest " +
+        "session it holds), how many sessions exist only in the archive because Claude Code pruned the source, Claude Code's " +
+        "cleanupPeriodDays, and recent scan or parse errors.")]
+    public static string Status(Db db, Archiver archiver, Indexer indexer, IConfiguration cfg)
+    {
+        var sb = new StringBuilder();
+        var last = db.Query("SELECT started, finished, files, changed, errors FROM scan_runs ORDER BY id DESC LIMIT 1").FirstOrDefault();
+        sb.AppendLine($"Last scan: {(last == null ? "never" : $"{At(last["finished"] ?? last["started"])}, {last["changed"]} of {last["files"]} files changed")}");
+        sb.AppendLine($"Scanning now: {(archiver.Scanning ? "yes" : "no")}; indexing now: {(indexer.Running ? "yes" : "no")}" +
+                      (archiver.LastError is { } e ? $"; last scan error: {e}" : ""));
+        var lag = db.Count("SELECT COALESCE(SUM(f.offset - COALESCE(i.offset, 0)), 0) FROM files_seen f LEFT JOIN ingested i ON i.path = f.path WHERE f.path LIKE '%.jsonl'");
+        sb.AppendLine($"Not yet indexed: {lag:N0} bytes");
+        sb.AppendLine($"Sessions: {db.Count("SELECT COUNT(*) FROM sessions WHERE kind='main'"):N0} main, " +
+                      $"{db.Count("SELECT COUNT(*) FROM sessions WHERE kind='subagent'"):N0} subagent; " +
+                      $"{db.Count("SELECT COUNT(*) FROM sessions WHERE kind='main' AND source_deleted_at IS NOT NULL"):N0} exist only in the archive");
+        sb.AppendLine($"Messages: {db.Count("SELECT COUNT(*) FROM messages"):N0}; history prompts: {db.Count("SELECT COUNT(*) FROM prompts"):N0}");
+        sb.AppendLine($"Coverage: {At(db.Scalar("SELECT MIN(started_at) FROM sessions WHERE kind='main'"))} to {At(db.Scalar("SELECT MAX(ended_at) FROM sessions"))}");
+        sb.AppendLine($"Claude Code deletes transcripts older than {cfg.GetValue("Archive:CleanupPeriodDays", 30)} days (cleanupPeriodDays); the archive keeps them.");
+        var parseErrors = db.Count("SELECT COUNT(*) FROM parse_errors");
+        if (parseErrors > 0) sb.AppendLine($"Parse errors: {parseErrors} (see /api/status)");
+        var unknown = db.Query("SELECT type FROM record_types WHERE unknown = 1").Select(r => (string)r["type"]!).ToList();
+        if (unknown.Count > 0) sb.AppendLine($"Unknown record types (kept in the raw mirror, not indexed): {string.Join(", ", unknown)}");
+        return sb.ToString();
+    }
+
+    // ---------------------------------------------------------------- search
+
+    [McpServerTool(Name = "search_messages", ReadOnly = true), Description(
+        "Full-text search over every archived Claude Code session: the user's prompts, Claude's replies, one line per tool call " +
+        "(\"Bash: git status\", \"Edit: src/Foo.cs\"), tool results (first 4 KB), and compaction summaries. Subagent sessions are " +
+        "included. Thinking and meta records (command wrappers, system notes) are excluded unless asked for. Each hit: local time, " +
+        "project, session title, role and kind, a snippet with [matches], then its ref. " + Fts + RefFormat +
+        "Use count_only to size a broad query and group_by_session for one line per session. A NOTE is added on zero hits.")]
+    public static string Search(Db db, IConfiguration cfg, LiveSessions live,
+        [Description("FTS5 query. Empty lists the newest messages matching the filters.")] string? query = null,
+        [Description("Project: its folder name (e.g. my-repo), its full cwd, or Claude Code's encoded folder name.")] string? project = null,
+        [Description("Only this session (a subagent's parent includes its subagents).")] string? session = null,
+        [Description("From this date, yyyy-MM-dd (local) or ISO.")] string? from = null,
+        [Description("Up to and including this date, yyyy-MM-dd (local) or ISO.")] string? to = null,
+        [Description("user, assistant or system.")] string? role = null,
+        [Description("text, thinking, tool_use, tool_result, image, compact (compaction summary) or compact_boundary.")] string? kind = null,
+        [Description("Git branch the session was on.")] string? branch = null,
+        [Description("Model id substring, e.g. opus.")] string? model = null,
+        [Description("Include meta records (command wrappers, hook output, system notes).")] bool include_meta = false,
+        [Description("Include thinking blocks.")] bool include_thinking = false,
+        [Description("Include subagent sessions (default true).")] bool include_subagents = true,
+        [Description("Only sessions open right now.")] bool live_only = false,
+        [Description("Newest first instead of best match first.")] bool newest_first = false,
+        [Description("One line per session: its best hit and its hit count.")] bool group_by_session = false,
+        [Description("Only the number of hits.")] bool count_only = false,
+        [Description("Max results (default 20, max 200).")] int limit = 20,
+        [Description("Skip this many results, to page.")] int offset = 0)
+    {
+        var f = new SearchFilter
+        {
+            Q = string.IsNullOrWhiteSpace(query) ? null : query, Project = project, Session = session, From = Api.Time(from),
+            To = Api.Time(to, endOfDay: true), Role = role, Kind = kind, Branch = branch, Model = model, IncludeMeta = include_meta,
+            IncludeThinking = include_thinking, IncludeSubagents = include_subagents, Recent = newest_first,
+            SessionIds = live_only ? live.SessionIds : null, Limit = Math.Clamp(limit, 1, 200), Offset = offset,
+        };
+        if (count_only) return $"{db.SearchCount(f):N0} hits";
+
+        var baseUrl = BaseUrl(cfg);
+        var sb = new StringBuilder();
+        if (group_by_session)
+        {
+            var all = db.Search(f with { Limit = 1000, Offset = 0 });
+            var groups = all.GroupBy(h => (string)h["session_id"]!).Skip(offset).Take(f.Limit).ToList();
+            foreach (var g in groups)
+            {
+                var h = g.First();
+                sb.AppendLine($"{At(h["ts"])} [{h["project"]}] {Clean(h["title"], 100)} ({g.Count()}{(all.Count == 1000 ? "+" : "")} hits)");
+                sb.AppendLine($"  best: {h["role"]}/{h["kind"]}: {Clean(h["snippet"])}");
+                sb.AppendLine($"  ref: {Markdown.Ref(baseUrl, (string)h["session_id"]!, (string)h["uuid"]!)}");
+            }
+            if (groups.Count == 0) sb.AppendLine("No messages. " + FloorNote(db));
+            return sb.ToString();
+        }
+
+        var hits = db.Search(f);
+        foreach (var h in hits) AppendHit(sb, baseUrl, h);
+        if (hits.Count == 0) sb.AppendLine("No messages. " + FloorNote(db));
+        else if (hits.Count == f.Limit) sb.AppendLine($"(more: offset={f.Offset + f.Limit})");
+        return sb.ToString();
+    }
+
+    static void AppendHit(StringBuilder sb, string baseUrl, Dictionary<string, object?> h)
+    {
+        var flags = (h["session_kind"] as string == "subagent" ? " (subagent)" : "") + (h["source_deleted_at"] != null ? " (only in archive)" : "")
+                    + (h["is_meta"] is 1L ? " (meta)" : "");
+        var what = h["kind"] as string == "tool_use" ? "tool" : $"{h["role"]}/{h["kind"]}";
+        sb.AppendLine($"{At(h["ts"])} [{h["project"]}] {Clean(h["title"], 80)}{flags} · {what}: {Clean(h["snippet"])}");
+        sb.AppendLine($"  ref: {Markdown.Ref(baseUrl, (string)h["session_id"]!, (string)h["uuid"]!)}");
+    }
+
+    // ---------------------------------------------------------------- browse
+
+    [McpServerTool(Name = "list_sessions", ReadOnly = true), Description(
+        "Archived sessions, newest first: time span, project, branch, title (custom title, then Claude's AI title, then the first " +
+        "prompt), prompt count, flags, and the session ref. Use it to find a session by title, project or date; use search_messages " +
+        "to find one by what was said in it.")]
+    public static string ListSessions(Db db, IConfiguration cfg, LiveSessions live,
+        [Description("Project: folder name, full cwd, or encoded folder name.")] string? project = null,
+        [Description("Sessions active on or after this date (yyyy-MM-dd).")] string? from = null,
+        [Description("Sessions active on or before this date (yyyy-MM-dd).")] string? to = null,
+        [Description("Substring of the title or first prompt, or a session id.")] string? query = null,
+        [Description("Git branch.")] string? branch = null,
+        [Description("main (default), subagent or all.")] string kind = "main",
+        [Description("Only sessions open right now.")] bool live_only = false,
+        [Description("Max results (default 30, max 200).")] int limit = 30,
+        [Description("Skip this many, to page.")] int offset = 0)
+    {
+        var liveIds = live.SessionIds;
+        var rows = db.Sessions(project, Api.Time(from), Api.Time(to, true), query, kind == "all" ? null : kind, null, branch,
+            live_only ? liveIds : null, Math.Clamp(limit, 1, 200), offset);
+        var sb = new StringBuilder();
+        foreach (var s in rows)
+        {
+            var id = (string)s["id"]!;
+            var flags = (liveIds.Contains(id) ? " (live)" : "") + (s["source_deleted_at"] != null ? " (only in archive)" : "")
+                        + (s["kind"] as string == "subagent" ? $" (subagent of {s["parent_session_id"]})" : "");
+            sb.AppendLine($"{At(s["started_at"])} to {At(s["ended_at"])} [{s["project"]}{(s["git_branch"] is string b ? $" @{b}" : "")}] " +
+                          $"{Clean(s["title"], 120)} ({s["prompt_count"]} prompts){flags}");
+            sb.AppendLine($"  ref: {Markdown.Ref(BaseUrl(cfg), id)}");
+        }
+        if (rows.Count == 0) sb.AppendLine("No sessions. " + FloorNote(db));
+        return sb.ToString();
+    }
+
+    [McpServerTool(Name = "list_projects", ReadOnly = true), Description(
+        "Projects (one per working directory) with their session count, last activity, and how many sessions exist only in the archive.")]
+    public static string ListProjects(Db db)
+    {
+        var sb = new StringBuilder();
+        foreach (var p in db.Projects())
+            sb.AppendLine($"{p["display_name"]}: {p["sessions"]} sessions, last {At(p["last_activity"])}" +
+                          (p["only_in_archive"] is long n && n > 0 ? $", {n} only in archive" : "") + $" · cwd {p["cwd"] ?? "?"}");
+        return sb.Length == 0 ? "No projects yet." : sb.ToString();
+    }
+
+    // ---------------------------------------------------------------- read
+
+    [McpServerTool(Name = "read_session", ReadOnly = true), Description(
+        "Read a session as markdown, paged. Condensed by default: the user's prompts, Claude's replies, and one line per tool call; " +
+        "tool results, thinking and meta records are left out because full transcripts flood the context. Pass full=true for " +
+        "everything. Every message carries its ref. " + RefFormat)]
+    public static string ReadSession(Db db, Markdown md, IConfiguration cfg,
+        [Description("Session id, or a session or message ref.")] string session,
+        [Description("Include tool results, thinking and meta.")] bool full = false,
+        [Description("First record to show (0-based), to page.")] int offset = 0,
+        [Description("Records per page (default 150, max 1000).")] int limit = 150)
+    {
+        var (id, _) = ParseRef(session);
+        if (id == null) return $"Not a session id or ref: {session}";
+        return md.SessionView(BaseUrl(cfg), id, Math.Max(0, offset), Math.Clamp(limit, 1, 1000), !full)
+               ?? $"No archived session {id}. " + FloorNote(db);
+    }
+
+    [McpServerTool(Name = "read_message", ReadOnly = true), Description(
+        "Open one message by its ref, with the records before and after it (the target is marked ►). Condensed like read_session " +
+        "unless full=true. " + RefFormat)]
+    public static string ReadMessage(Db db, Markdown md, IConfiguration cfg,
+        [Description("The message ref, or <session>/<uuid>.")] string @ref,
+        [Description("Records to show either side (default 8, max 200).")] int context = 8,
+        [Description("Include tool results, thinking and meta.")] bool full = false)
+    {
+        var (id, uuid) = ParseRef(@ref);
+        if (id == null || uuid == null) return $"Not a message ref: {@ref}. Expected .../s/<session>/<uuid>.";
+        var holder = db.OffsetOf(id, uuid) != null ? id : db.SessionOfMessage(uuid);
+        return (holder == null ? null : md.MessageView(BaseUrl(cfg), holder, uuid, Math.Clamp(context, 0, 200), !full))
+               ?? $"No archived message {id}/{uuid}.";
+    }
+
+    /// <summary>Accepts a bare id, "session/uuid", or any URL ending in /s/session[/uuid].</summary>
+    internal static (string? Session, string? Uuid) ParseRef(string s)
+    {
+        s = s.Trim();
+        var q = s.IndexOfAny(['?', '#']);
+        if (q >= 0) s = s[..q];
+        var i = s.IndexOf("/s/", StringComparison.Ordinal);
+        if (i >= 0) s = s[(i + 3)..];
+        var parts = s.Trim('/').Split('/');
+        if (parts.Length is < 1 or > 2 || !Api.ValidSessionId(parts[0])) return (null, null);
+        return (parts[0], parts.Length == 2 && parts[1].Length is > 0 and <= 100 ? parts[1] : null);
+    }
+
+    [McpServerTool(Name = "search_prompts", ReadOnly = true), Description(
+        "Search the prompts the user typed, from Claude Code's prompt history (history.jsonl). It covers prompts whose transcript " +
+        "was pruned before the archive existed, so it can reach further back than search_messages. Each line: time, project, the " +
+        "prompt, and a session ref when the transcript is archived. " + Fts)]
+    public static string SearchPrompts(Db db, IConfiguration cfg,
+        [Description("FTS5 query. Empty lists the newest prompts.")] string? query = null,
+        [Description("Project folder name or full path.")] string? project = null,
+        [Description("Max results (default 30, max 200).")] int limit = 30)
+    {
+        var sb = new StringBuilder();
+        foreach (var p in db.Prompts(string.IsNullOrWhiteSpace(query) ? null : query, project, Math.Clamp(limit, 1, 200)))
+        {
+            var proj = p["project"] is string path ? Indexer.DisplayName("", path) : "?";
+            sb.AppendLine($"{At(p["ts"])} [{proj}] {Clean(p["text"], 400)}");
+            if (p["session_id"] is string sid && p["archived"] is long n && n > 0) sb.AppendLine($"  ref: {Markdown.Ref(BaseUrl(cfg), sid)}");
+        }
+        return sb.Length == 0 ? "No prompts." : sb.ToString();
+    }
+}

@@ -39,6 +39,33 @@ Linux works for development and CI. There is no systemd unit yet.
 - **Append-only detection.** For each file, the service tracks its size, its modification time and its first 4 KB. A file that grew with an unchanged head is appended from the last offset. A file that shrank or whose head changed was rewritten: the previous mirror copy is kept as `<name>.superseded-<utc>`, and the new content replaces it.
 - **Never read or stored:** `sessions/*.key`, peer tokens, and anything outside `projects/` and `history.jsonl`.
 
+## Use it from Claude Code (MCP)
+
+Register the MCP server once, at user scope, so every session can search past sessions:
+
+```sh
+claude mcp add --transport http --scope user claude-archive http://localhost:5176/mcp
+```
+
+Then install the skill, so that phrases like "which session did we discuss X in" route to it:
+
+```sh
+mkdir -p ~/.claude/skills && cp -R skills/claude-archive ~/.claude/skills/
+```
+
+| Tool | Purpose |
+|---|---|
+| `get_status` | Call first: freshness, coverage floor, sessions that exist only in the archive, errors |
+| `search_messages` | Full-text search with the API's filters, plus `group_by_session` and `count_only` |
+| `list_sessions` · `list_projects` | Browse by project, date, branch, title, or live |
+| `read_session` | A session as markdown, paged; condensed by default (prompts, replies, one line per tool call) |
+| `read_message` | One message by ref, with the records around it |
+| `search_prompts` | The prompts you typed, from `history.jsonl` |
+
+The rest of the planned tools arrive with the features they serve: `recent_activity` (Recent feed), `find_source`, `locate_session` (herdr), `get_digest` and `list_open_loops`, and `get_session_summary` and `get_insights` (local AI).
+
+Refs in tool output use `Archive:BaseUrl` (`http://localhost:5176`), so agents can fetch them with curl without trusting the dashboard's development certificate.
+
 ## The index
 
 After each scan, new lines in the mirror are parsed into SQLite (`data/archive.db`) with an FTS5 full-text index. The index is built from the mirror, never from the source, so it can always be rebuilt: `POST /api/reindex`, or `dotnet run --project src/ClaudeArchive -- reindex`.

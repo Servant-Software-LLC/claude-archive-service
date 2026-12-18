@@ -25,6 +25,8 @@ builder.Services.AddSingleton(sp =>
 });
 builder.Services.AddSingleton<Archiver>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<Archiver>());
+builder.Services.AddMcpServer(o => o.ServerInstructions = ArchiveTools.Instructions)
+    .WithHttpTransport(o => o.Stateless = true).WithToolsFromAssembly();
 
 // CLI: `dotnet run -- reindex` re-parses everything from the mirror and exits.
 if (args is ["reindex", ..])
@@ -65,6 +67,7 @@ app.UseStaticFiles();
 app.MapGet("/api/status", (Archiver archiver, Indexer indexer, IConfiguration config) => Status.Build(paths, db, archiver, indexer, config));
 
 Api.Map(app);
+app.MapMcp("/mcp");
 
 app.MapPost("/api/rescan", (Archiver archiver) => { archiver.Trigger(); return Results.Accepted(); });
 
