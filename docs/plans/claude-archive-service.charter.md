@@ -1,8 +1,15 @@
+---
+charter-format-version: 1
+---
 # Plan: claude-archive-service
 
 A local service that archives Claude Code session transcripts before Claude Code prunes them, indexes them for full-text search, serves a dashboard, and exposes an MCP server so AI agents are first-class consumers.
 
 You are starting with no prior context. Everything you need is in this file. Facts marked **(verified)** were checked on the owner's machine on 2026-12-18. Treat everything else as design to confirm while building.
+
+:::note
+**Settled before this review (2026-12-18):** the repo is `Servant-Software-LLC/claude-archive-service`, public, under the MIT licence. It must be public so it can be used on an employer's machine. This revision also adds three things to the first draft. §5a is a published **consumer contract**, because another local tool, which is private, will read the raw mirror. There are **naming and boundary rules**, so the archive's heuristics are not mistaken for confirmed facts. And there are lessons from that tool's own transcript research. The open decisions are in §15.
+:::
 
 ---
 
@@ -24,7 +31,7 @@ Non-goals for v1: other agents (Codex, Cursor), multi-machine sync, cloud hostin
 
 ## 2. Ownership and portability
 
-- **Repo:** on the owner's **personal** GitHub org. The tool must be general-purpose and contain nothing employer-specific: no hard-coded paths, names, Slack workspaces or org IDs. Clone to `~/Dev/<personal-org>/claude-archive-service`. Ask the owner for the org name. The solution and project are `ClaudeArchive` (namespace `ClaudeArchive`), the LaunchAgent label is `local.claude-archive`, and the dashboard title is "Claude Archive".
+- **Repo:** on the owner's **personal** GitHub org. The tool must be general-purpose and contain nothing employer-specific: no hard-coded paths, names, Slack workspaces or org IDs. The repo is `Servant-Software-LLC/claude-archive-service`, public, MIT, cloned to `~/Dev/Servant-Software-LLC/claude-archive-service`. The solution and project are `ClaudeArchive` (namespace `ClaudeArchive`), the LaunchAgent label is `local.claude-archive`, and the dashboard title is "Claude Archive".
 - **Data never leaves the machine.** Transcripts contain proprietary code, Slack content and possibly secrets. `data/` is gitignored, the service binds to localhost only, and test fixtures must be synthetic. Never copy real transcripts into the repo.
 - macOS is the primary target. Keep Linux working too, so CI can run and the tool stays general-purpose. Windows is not required.
 
@@ -42,7 +49,7 @@ The owner already built `slack-archive-service`, a sibling tool that archives Sl
 | Run at login | `scripts/install-launchd.sh` (LaunchAgent, KeepAlive, log in `data/service.log`) | Yes |
 | Backup | `scripts/backup.sh`: SQLite online backup + integrity check, rsync with hard links, timestamped folders | Yes |
 | Agent skill | `skills/slack-archive/SKILL.md`, copied to `~/.claude/skills/` | Yes: `skills/claude-archive/SKILL.md` |
-| Local AI | `Llm.cs`: an OpenAI-compatible client for llama.cpp. It uses an already-running server on `:8080` if there is one; otherwise it starts its own on `:8091` with a random per-start API key, stops it after 10 idle minutes, and reads `n_ctx` from `/props` to size prompts (about 3 chars per token, 60 % of context). It disables thinking, uses JSON-schema-constrained output, and strips `<think>` | Same design. Own port **8092** |
+| Local AI | `Llm.cs`: an OpenAI-compatible client for llama.cpp. It uses an already-running server on `:8080` if there is one; otherwise it starts its own on `:8091` with a random per-start API key, stops it after 10 idle minutes, and reads `n_ctx` from `/props` to size prompts (about 3 chars per token, 60 % of context). It disables thinking, uses JSON-schema-constrained output, and strips `<think>` | Same design, two changes. **Own port: see §15** (8092 is taken on the owner's machine, and so is the reference's 8091). **Reuse an existing server only after checking it**: a port answering proves nothing about which server or model answers, so check `/v1/models` (or `/props`) for the configured model id before reusing it, and otherwise start our own |
 | Insights | `Insights.cs`: summaries cached per conversation, keyed on its latest message, then one pass over the numbered summaries returning `{title, summary, urgency, refs[]}` items (`burning`, `interesting`, `affecting_me`) stored as JSON in `insights(kind, json, created)`. On-demand summary button. `Redact()` regex before anything reaches the model | Same shape, adapted in §11c |
 | Digest | `/api/digest`: `saved_searches(id, name, q, ..., seen_until)` with a "new" count, a global `digest_seen` timestamp in `meta`, and `POST /api/digest/seen` | Same mechanics, different sections (§11b) |
 | About me | A generated profile from Claude Code prompts and `/context-save` files | **Not copied.** The Slack archiver already builds it from the same data, and two copies would drift. Revisit only if this tool needs a profile on a machine without the Slack archiver |
@@ -60,7 +67,7 @@ All paths are under `~/.claude/`. Honour `CLAUDE_CONFIG_DIR` if it's set, and ma
 | `projects/<encoded-cwd>/<sessionId>.jsonl` | Main transcript, append-only JSONL. `<encoded-cwd>` is the cwd with `/` and `.` replaced by `-`, so the name starts with `-` (careful with `ls` and globbing) | **Yes, ~30 days** |
 | `projects/<encoded-cwd>/<sessionId>/subagents/agent-<id>.jsonl` + `agent-<id>.meta.json` | Subagent (Task/Agent tool) transcripts | Yes |
 | `projects/<encoded-cwd>/<sessionId>/tool-results/` | Large tool outputs spilled to disk | Yes |
-| `projects/<encoded-cwd>/memory/` | Auto-memory files (not transcripts) | Skip in v1 |
+| `projects/<encoded-cwd>/memory/` | Auto-memory files (not transcripts) | Not by the age sweep, but `claude purge` removes them and older Claude Code versions could delete them. **Mirror raw in v1** (cheap); don't index until asked |
 | `history.jsonl` | Every prompt the user typed: `{display, pastedContents, timestamp(ms), project, sessionId}`. Goes back months (oldest entry 2026-08-01), so it is **not** pruned on the same schedule | Import it: it gives prompt-level search for sessions whose transcripts are already gone |
 | `sessions/<pid>.json` | One per **running** process: `{pid, sessionId, cwd, name, status, startedAt, updatedAt, ...}` | Live only. Used for pane mapping (§8). **Ignore the `*.key` files next to it, and never read, store or log `peerToken` or the `messagingSocketPath` credentials** |
 
@@ -89,13 +96,38 @@ Store raw but don't index: `attachment`, `queue-operation`, `tools-used`, `permi
 
 ## 5. Archiving design
 
-1. **Raw mirror first (the "never lose it" guarantee).** Copy every source file into `data/raw/` with the same relative layout: main JSONL, `subagents/`, `tool-results/` and `history.jsonl`. Copy on change, and **never delete from the mirror**, even when the source disappears. Compression can wait. Plain copies are simpler, and 430 MB a month is fine. Mark it `ponytail: compress (gzip) files untouched for 7+ days if data/ grows past a few GB`.
+1. **Raw mirror first (the "never lose it" guarantee).** Copy every source file into `data/raw/` with the same relative layout: main JSONL, `subagents/` (with `.meta.json`), `tool-results/`, `memory/` and `history.jsonl`. Copy on change, and **never delete from the mirror**, even when the source disappears. Compression can wait. Plain copies are simpler, and 430 MB a month is fine. Mark it `ponytail: compress (gzip) files untouched for 7+ days if data/ grows past a few GB`.
 2. **Change detection.** A `FileSystemWatcher` on `projects/` (debounced, ~5 s) plus a full rescan every 10 minutes, and once at startup so a laptop that slept catches up. For each file, track `(path, size, mtime, sha256 of first 4 KB)`:
    - size grew and the head is unchanged → append-only. Ingest from the last byte offset.
    - size shrank or the head changed → the file was rewritten. Re-copy it and re-ingest the whole file.
    - the source is gone → set `sessions.source_deleted_at`. Keep everything.
+   - **Readers never see a half-written line.** Append only whole lines (buffer up to the last `\n` of the source), and write any full re-copy to a temp name then rename it into place. Other tools read the mirror while the service writes it (§5a).
 3. **Ingest into SQLite** from the mirror, not the source, so a source deletion mid-read can't lose data.
-4. **Stopgap the owner can apply on day 1:** set `"cleanupPeriodDays": 99999` in `~/.claude/settings.json`. This only slows the loss, and managed settings can override it. The archive is still the real fix. Mention it in the README.
+4. **Deliberate deletion.** "Never delete" also overrides a deletion the owner made on purpose (`claude purge`, a hand-deleted session). The archive therefore ships its own `purge` CLI flag and endpoint (by session, by project, or older than N days). It removes the mirror files and the index rows, and logs what it removed. The README states that `claude purge` does **not** purge the archive.
+5. **Stopgap the owner can apply on day 1:** set `"cleanupPeriodDays": 99999` in `~/.claude/settings.json`. This only slows the loss, and managed settings can override it. The archive is still the real fix. Mention it in the README.
+
+## 5a. Consumer contract (the raw mirror is a public interface)
+
+Other local tools may read the archive, for example a project-tracking tool that backfills sessions Claude Code has already pruned. **They read files, not the service**: a file layout is a contract that still works when the service is down, and it needs no port. The archive contains no code written for any one consumer. What follows is the general contract, documented in the README and versioned.
+
+:::diagram
+```mermaid
+flowchart LR
+  CC["~/.claude<br/>projects/ · history.jsonl"] -->|watch + rescan, copy| RAW["data/raw/<br/>same layout, never deleted"]
+  RAW --> DB["data/archive.db<br/>SQLite + FTS5"]
+  RAW -->|scan as a second Claude root| EXT["other local tools<br/>(read-only)"]
+  DB --> API["HTTP :5175 · MCP :5176"]
+  API --> AG["agents · dashboard"]
+  RAW -. manifest.json .-> EXT
+```
+:::
+
+1. **Layout.** `data/raw/` mirrors `~/.claude/` exactly: `projects/<encoded-cwd>/<sessionId>.jsonl`, `<sessionId>/subagents/agent-<id>.jsonl` with its `.meta.json`, `<sessionId>/tool-results/`, `projects/<encoded-cwd>/memory/`, and `history.jsonl`. A tool that can scan a Claude config directory can scan the mirror unchanged.
+2. **Manifest.** `data/raw/manifest.json`: `{ contract_version, source_root, last_complete_scan, files_tracked }`. Contract version 1 starts with Phase 1. A breaking layout change bumps it and the README records the change.
+3. **Write rules.** Whole-line appends and temp-then-rename (§5). Nothing is deleted except by the archive's own `purge` (§5).
+4. **Finding `data/`.** The clone location varies, so consumers need a fixed way to find it (§15, `data-dir-discovery`).
+5. **API, once a consumer needs more than files:** `GET /api/sessions?changed_since=<cursor>`, `contract_version` in `/api/status`, and per session `models` (main and subagents together), `entrypoint`, `cwd` and `source_deleted_at`.
+6. **Stated limits.** The archive installs no hooks, so it cannot know which endpoint a session called. **`models` is the model name Claude Code wrote, not proof of where inference ran**: a local router can carry an Anthropic model name. The archive's open loops and summaries are leads, not confirmed facts (§11c).
 
 ## 6. Database schema (starting point)
 
@@ -131,13 +163,15 @@ saved_searches(id INTEGER PK, name, q, project, kind, seen_until)
 -- Insights (§11c)
 session_summaries(session_id PK, through_uuid, json, model, created)   -- cache key: last message summarised
 open_loops(id INTEGER PK, session_id, source TEXT,  -- 'heuristic' | 'ai'
-           kind TEXT,                         -- question | offer | todo | interrupted | blocked | follow_up
-           text, ref_uuid, created, status TEXT DEFAULT 'open', resolved_at)  -- open | done | dismissed
+           kind TEXT,                         -- question | offer | todo | interrupted | unanswered_question | follow_up
+           text, ref_uuid, created, status TEXT DEFAULT 'open', resolved_at)  -- open | resolved | dismissed
 insights(kind PK, json, created)              -- 'themes' | 'decisions' | 'interesting'
 ```
 
 - One `messages` row per content block, not per JSONL line. Search hits then point at the exact answer paragraph or tool call.
 - Indexing policy, configurable: index `text` blocks for both roles. For `tool_use`, index `tool_name` plus a short rendering of `input` (the Bash `command`, `file_path`, `pattern`). Truncate `tool_result` to about 4 KB in FTS, with the full text in the raw mirror. Index `thinking` with an off switch. Skip `image` (store a placeholder).
+- **Subagent content is first-class.** Every line in a `subagents/` file carries `isSidechain: true`, and in one real sample about 62 % of all tool calls were in those files. No `is_sidechain` default may silently drop subagent content from search, stats or counts. The Recent feed's "exclude subagents" toggle is the only place they are hidden by default, and it says so.
+- **Compaction summaries are not prompts.** `isCompactSummary` records are stored as user messages, but a model wrote them. Store them as `kind='compact'` and exclude them from `turns.prompt_text`, the Recent feed, "prompt with no reply" detection and the profile of what the user typed.
 - Store `isMeta` and command-wrapper user messages (`<command-name>`, `<local-command-stdout>`, system reminders) with `is_meta=1` and exclude them from default search.
 
 ## 7. Search, including "find the source of this paste"
@@ -160,11 +194,11 @@ The chain works today:
 
 Poll this every ~15 s while herdr is running. Skip silently if `herdr` isn't on PATH, since herdr is optional and the tool must work without it. This gives:
 
-- a "● live in herdr" badge on sessions that are open, with tab and pane names;
+- a "● live in herdr" badge on sessions that are open, with tab and pane names, and **no** badge on sessions that ended without an end event (killed, crashed, terminal closed). Never rely on an end marker. "Ended" means no live pid and no writes for the idle threshold;
 - a **Focus pane** button that runs `herdr pane focus`, or `herdr agent focus` (check `-h` for the exact form);
 - `locate_session` in MCP.
 
-herdr's agent status values are `idle`, `working`, `blocked`, `done` and `unknown` (from `herdr api schema --json`, `AgentStatus`). `blocked` feeds the Digest's "Waiting on you" section (§11b).
+herdr's agent status values are `idle`, `working`, `blocked`, `done` and `unknown` (from `herdr api schema --json`, `AgentStatus`). herdr's `blocked` status feeds the Digest's "Sessions awaiting a reply" section (§11b).
 
 **herdr CLI notes (verified):**
 - `herdr <group> <cmd> --help` prints herdr's top-level help instead. Use `-h` (e.g. `herdr tab create -h`).
@@ -179,7 +213,7 @@ The **Open in herdr** button opens a new herdr tab in the session's directory an
 2. **Running outside herdr?** If a `~/.claude/sessions/<pid>.json` with this `sessionId` has a live pid that isn't in any herdr pane, warn ("open in another terminal") and stop. Two processes resuming one session corrupt it.
 3. **Directory check:** the session's `cwd` must still exist. If it doesn't (deleted worktree, moved clone), stop with a clear error and show the path. Don't guess another directory in v1.
    - The resume must run in that exact `cwd`. Claude Code finds sessions through the encoded project dir, so the repo root is not good enough if the session ran in a subfolder or worktree.
-4. **Restore a pruned transcript:** if `~/.claude/projects/<encoded-cwd>/<sessionId>.jsonl` is gone, copy it back from `data/raw/`, along with its `<sessionId>/subagents/` and `tool-results/`. Otherwise `claude --resume` can't find it. **Only write files that are missing, never overwrite**, and log each restore. This is the one place the service writes into `~/.claude`.
+4. **Restore a pruned transcript:** if `~/.claude/projects/<encoded-cwd>/<sessionId>.jsonl` is gone, copy it back from `data/raw/`, along with its `<sessionId>/subagents/` and `tool-results/`. Otherwise `claude --resume` can't find it. **Only write files that are missing, never overwrite**, and log each restore. This is the one place the service writes into `~/.claude`. The README says that a restored and resumed session counts as **new activity** for any other tool that watches `~/.claude`.
 5. **Create the tab:** `herdr tab create --cwd <cwd> --label <basename of cwd> --focus`.
    - That label matches the owner's one-tab-per-repo naming.
    - It uses the focused workspace. Add `--workspace` from an optional `Herdr:Workspace` setting.
@@ -217,9 +251,10 @@ Mirror the Slack archiver's style. Content negotiation on refs: a browser gets t
 | `GET /api/stats` | Tokens, sessions per day, per project, per model |
 | `GET /api/recent?limit=&before=&project=&live=&q=` · `GET /api/recent/stream` | Recent feed (§11a): newest turns first, cursor-paged · Server-Sent Events push of new turns as they're ingested |
 | `GET /api/digest` · `POST /api/digest/seen` · `POST/DELETE /api/saved[/{id}]` · `GET /api/saved/{id}/new` · `POST /api/saved/{id}/seen` | Digest and saved searches, same contract as the Slack archiver |
-| `GET /api/open-loops?status=&project=` · `POST /api/open-loops/{id}` (`{status}`) | List open loops · mark one done or dismissed |
+| `GET /api/open-loops?status=&project=` · `POST /api/open-loops/{id}` (`{status}`) | List open loops · mark one resolved or dismissed |
 | `GET /api/insights` · `POST /api/insights/refresh` · `GET/POST /api/summary/{sessionId}` | Insights · read or (re)build one session's summary |
-| `GET /api/status` · `POST /api/rescan` · `POST /api/reindex` | Freshness, gaps, last scan, errors · force a scan · re-parse from the raw mirror |
+| `GET /api/status` · `POST /api/rescan` · `POST /api/reindex` | Freshness, gaps, last scan, errors, `contract_version` · force a scan · re-parse from the raw mirror |
+| `POST /api/purge` (`{session \| project \| older_than_days}`) | Deliberate deletion from the archive (§5). Origin-checked; the CLI flag does the same |
 | `GET /raw/{sessionId}` | Download the archived JSONL |
 
 ## 10. MCP server (agents are first-class)
@@ -295,9 +330,11 @@ This is the landing page and the closest thing to "search all my tabs at once".
 
 ### 11b. Digest: what changed since you last looked
 
-Use the same mechanics as the Slack archiver: a `digest_seen` marker (default: 7 days ago), **Mark all seen**, and per-saved-search `seen_until`. The sections differ, because every message here is yours or your sessions':
+Use the same mechanics as the Slack archiver: a `digest_seen` marker (default: 7 days ago), **Mark all seen**, and per-saved-search `seen_until`. The sections differ, because every message here is yours or your sessions'.
 
-1. **Waiting on you:** sessions whose last turn ended with Claude asking for something and no reply since. Detect it from heuristic open loops (below) of kind `question`, `offer` or `blocked`, plus herdr's `agent_status` for live panes (check which values herdr reports, e.g. `blocked`/`waiting` vs `idle`). Sort oldest-waiting first.
+**The Digest is pull-only.** The archive sends no notifications, emails or nudges. It shows facts about single sessions when you look. Follow-through across projects, and anything a person must confirm, belongs to other tools.
+
+1. **Sessions awaiting a reply:** sessions whose last turn ended with Claude asking for something and no reply since. Detect it from heuristic open loops (below) of kind `question`, `offer` or `unanswered_question`, plus herdr's `agent_status` for live panes (check which values herdr reports, e.g. `blocked`/`waiting` vs `idle`). Sort oldest-waiting first.
 2. **Open loops:** new since the last visit (§11c).
 3. **Saved searches with new matches,** for example a Jira key, a repo name or a person's name. Saved from any search with **Save search**.
 4. **Activity since last visit,** per project: sessions touched, turns, and new sessions started. Each row links to the Recent feed, filtered.
@@ -312,10 +349,12 @@ Use the same mechanics as the Slack archiver: a `digest_seen` marker (default: 7
   - `offer`: the final text ends with an offer, e.g. "Want me to …", "Should I …", "Shall I …".
   - `interrupted`: a `tool_use` with no matching `tool_result`, or a prompt with no assistant reply, once the session has been idle for over 30 minutes.
   - `todo`: the last task-list tool call (`TodoWrite`, or whatever the current Claude Code version emits; check the fixtures) still has incomplete items.
-  - `blocked`: an `AskUserQuestion` tool call with no answer.
-  - A new user prompt in that session auto-resolves its heuristic loops (`status='done'`).
+  - `unanswered_question`: an `AskUserQuestion` tool call with no answer.
+  - A new user prompt in that session auto-resolves its heuristic loops (`status='resolved'`). A new prompt proves a reply, not that the work was finished, so nothing in the archive is ever marked "done".
+  - **Heuristic loops are leads, labelled as such.** In a human review of a sibling tool's detector, "ends with a question" was the weakest signal, and every guess that "the AI could continue alone" was wrong. The UI and MCP say "possible open loop", and ranking puts `unanswered_question` and `todo` above `question` and `offer`.
+  - **Noise exclusions, configurable** (`OpenLoops:ExcludeFolders`, `OpenLoops:ExcludeEntrypoints`): sessions in temp folders (always), headless `claude -p` / `sdk-cli` runs (default on), sessions in which only the "user" spoke (usually an agent's prompt to a subagent, or a test), and any folders the owner lists.
 - **AI** (Phase 8): the per-session summary returns an `open_loops` array (below), stored with `source='ai'`. These catch things heuristics can't, e.g. "agreed to revisit the retry policy after the load test".
-- The user can mark a loop **done** or **dismissed**. A dismissed AI loop is not re-created when the summary is regenerated: match on session plus normalised text.
+- The user can mark a loop **resolved** or **dismissed**. A dismissed AI loop is not re-created when the summary is regenerated: match on session plus normalised text.
 
 **Session summaries** (Phase 8). This is the core of Insights and the main improvement to search and MCP.
 
@@ -335,7 +374,7 @@ Use the same mechanics as the Slack archiver: a `digest_seen` marker (default: 7
   - **Themes:** what most of the week's work went into, with related sessions merged.
   - **Decisions:** a log of decisions across sessions, newest first, each linked to its session and message.
   - **Most interesting:** notable discoveries, gotchas and approaches worth reusing.
-  - **Open loops:** all open items, grouped by project, with done/dismiss buttons.
+  - **Open loops:** all open items, grouped by project, with resolve/dismiss buttons.
 - **Session header** in the transcript view shows the summary, outcome, decisions and artifacts.
 - **If no local model is available**, everything else keeps working. Insights shows a banner, as the Slack archiver does, and the heuristic open loops still populate.
 
@@ -350,12 +389,13 @@ Use the same mechanics as the Slack archiver: a `digest_seen` marker (default: 7
   - The FTS index stores redacted text, so secrets aren't searchable either.
   - Add a unit test per pattern.
 - Never ingest `sessions/*.key`, `peerToken`, `session-owner` or `api-request-route` records.
+- Never claim where inference ran: the archive records model names only (§5a).
 - No outbound network calls at all. AI features (§11c) use a **local llama.cpp model only**, on `127.0.0.1`. Text is redacted before it reaches the model. When the service starts its own server, it uses a random per-start API key. Never send transcripts to a hosted API, including Claude.
 - The SSE stream and every new endpoint go through the same Host/Origin checks.
 
 ## 13. Phases (each ends shippable, with tests)
 
-1. **Archive only (do this first, the clock is ticking).** Skeleton project, raw mirror, watcher and rescan, launchd install script, backup script, `/api/status`. Acceptance: deleting a source file does not remove it from `data/raw/`, and a restart resumes from offsets.
+1. **Archive only (do this first, the clock is ticking).** Skeleton project, raw mirror (including `subagents/`, `tool-results/`, `memory/` and `history.jsonl`), whole-line and temp-then-rename writes, `manifest.json` (contract v1), the data-dir pointer, watcher and rescan, launchd install script, backup script, `purge`, `/api/status`. Acceptance: deleting a source file does not remove it from `data/raw/`; a restart resumes from offsets; a reader polling the mirror during heavy appends never reads a partial line; and a tool that scans a Claude config directory can be pointed at `data/raw/` unchanged.
 2. **Parse + index + search API.** Parser with fixtures per record type, schema, FTS, redaction, `history.jsonl` import, `/api/search`, `/s/...` refs as markdown, reindex.
 3. **MCP + skill.** All tools in §10, condensed `read_session`, skill file, README registration steps. Acceptance: a fresh Claude session using only the MCP can answer "which session did we discuss <topic> in, and what was decided?"
 4. **Dashboard + Recent feed.** Search, sessions, transcript viewer, status, and the Recent feed (§11a) as the landing page, with the `turns` table, SSE and `recent_activity` in MCP. Stats can come last.
@@ -376,7 +416,12 @@ Use the same mechanics as the Slack archiver: a `digest_seen` marker (default: 7
   - redaction patterns;
   - paste-match normalisation, including the Slack round trip;
   - turn building: a normal reply, a reply after many tool calls, interrupted, pending, and meta/command-wrapper prompts excluded;
-  - each heuristic open-loop kind, and auto-resolve on a new prompt;
+  - each heuristic open-loop kind, and auto-resolve on a new prompt (status `resolved`);
+  - noise exclusions: a temp-folder session, an `sdk-cli` session and a user-only session raise no open loop;
+  - a compaction summary never becomes a turn's prompt or a "prompt with no reply";
+  - subagent content is returned by default search and counted in stats;
+  - mirror writes: a concurrent reader never sees a partial line, and a rewrite is atomic;
+  - `purge` removes exactly what it names and nothing else;
   - digest "since" logic and saved-search `seen_until`;
   - summary caching: an unchanged session is not re-summarised. Use a fake `LocalLlm` with canned JSON, and never require a real model in tests;
   - a dismissed AI loop survives summary regeneration;
@@ -385,10 +430,91 @@ Use the same mechanics as the Slack archiver: a `digest_seen` marker (default: 7
   - the Host/Origin rejection test.
 - CI: GitHub Actions on Linux, `dotnet build && dotnet test --filter "Category!=macOS"`.
 
-## 15. Open questions for the owner (ask before or while starting)
+## 15. Open questions for the owner
 
-1. Personal GitHub org name. The repo name is decided: `claude-archive-service`.
-2. Index `thinking` blocks by default? This plan says yes in the index and hidden in default results.
-3. Which local model and llama.cpp paths on each machine (`Llm:ServerPath`, `Llm:ModelPath`)? Is a shared server already running on `:8080`?
-4. Should the archive also import transcripts from other machines later? That would mean adding a `machine` column now. This plan says no (YAGNI) unless the owner says yes.
-5. Is cross-linking with slack-archive wanted? When a Slack message posted by the owner matches an assistant message, show "pasted to Slack" with the Slack ref. It's cheap to add after Phase 5, since both are local SQLite, but it couples two tools. It's left out of v1 unless requested.
+Answer these in the review. The repo org, name, visibility and licence are already settled (see the note at the top).
+
+:::question
+{ "id": "llm-port", "title": "Which port does the archive's own llama.cpp server use (the plan said 8092)?",
+  "mode": "single", "options": ["8093", "Let the OS pick a free port at each start", "Another fixed port (say which)"],
+  "recommended": "8093",
+  "rationale": "8092 is already the always-on dashboard of another local tool on the owner's machine, and 8091 (the reference implementation's choice) is registered to a benchmark tool. 8093 is unregistered. A fixed port is easier to see in a port registry and in logs; an OS-picked port never collides but is harder to trace. Either way it stays a setting.",
+  "target": "human" }
+:::
+
+:::question
+{ "id": "service-ports", "title": "Keep 5175 (HTTPS dashboard) and 5176 (HTTP MCP)?",
+  "mode": "single", "options": ["Keep 5175 / 5176", "Move to another pair (say which)"],
+  "recommended": "Keep 5175 / 5176",
+  "rationale": "They sit next to the Slack archiver's 5173/5174, which is easy to remember. The risk: Vite dev servers fall back to 5174, 5175, 5176 when 5173 is busy, so a front-end dev server can take the port first. The service fails loudly on a bind error, and the ports are settings. Record whichever pair is chosen in the owner's port registry.",
+  "target": "human" }
+:::
+
+:::question
+{ "id": "data-dir-discovery", "title": "How do other local tools find the archive's data folder?",
+  "mode": "single", "options": ["data/ in the clone, plus a pointer file ~/.config/claude-archive/data-dir written by the install script", "A fixed per-user default (~/Library/Application Support/claude-archive on macOS, $XDG_DATA_HOME/claude-archive on Linux), overridable", "Configured by hand in each consuming tool"],
+  "recommended": "data/ in the clone, plus a pointer file ~/.config/claude-archive/data-dir written by the install script",
+  "rationale": "The first option keeps the reference implementation's shape (data/ beside the code, which the backup script and the CLAUDE.md sqlite examples assume) and gives consumers one fixed place to look. The second is the platform convention but moves data away from the repo the owner backs up. The third pushes the problem onto every consumer.",
+  "target": "human" }
+:::
+
+:::question
+{ "id": "purge-policy", "title": "When the owner deletes transcripts on purpose (claude purge), what does the archive do?",
+  "mode": "single", "options": ["Keep everything; the archive has its own explicit purge command", "Notice claude purge and delete the same sessions from the archive"],
+  "recommended": "Keep everything; the archive has its own explicit purge command",
+  "rationale": "The archive cannot tell a purge from the 30-day sweep: in both cases the files just disappear. Following deletions would reopen the exact loss the tool exists to prevent. An explicit purge keeps the decision with the owner.",
+  "target": "human" }
+:::
+
+:::question
+{ "id": "index-thinking", "title": "Index thinking blocks by default (stored and searchable, hidden from default results)?",
+  "mode": "bool", "recommended": "Yes",
+  "rationale": "Thinking often holds the reasoning behind a decision, which is what 'why did we pick X?' searches want. It is hidden by default so results stay readable, and there is an off switch. The cost is index size.",
+  "target": "human" }
+:::
+
+:::question
+{ "id": "llm-paths", "title": "Which local model and llama.cpp server binary on each machine (Llm:ServerPath, Llm:ModelPath)? Should the archive ever reuse a server that is already running, and if so which one?",
+  "mode": "free-text",
+  "rationale": "Needed only from Phase 8. The owner's machine has several local servers (llama.cpp, Splash, PAIR facades) on shared ports. Reuse is allowed only after checking the model id (§3), so naming the intended model is what makes reuse safe. These are per-machine settings, never committed.",
+  "target": "human" }
+:::
+
+:::question
+{ "id": "machine-column", "title": "Add a machine column now so transcripts from other machines can be imported later?",
+  "mode": "bool", "recommended": "No",
+  "rationale": "YAGNI: multi-machine sync is a v1 non-goal, and the raw mirror keeps everything needed to re-index with a machine column later.",
+  "target": "human" }
+:::
+
+:::question
+{ "id": "slack-crosslink", "title": "Cross-link with the Slack archiver (show 'pasted to Slack' when a Slack message you posted matches an assistant message)?",
+  "mode": "single", "options": ["Leave it out of v1; revisit after Phase 5", "Add it in v1 after Phase 5", "Never; keep the tools independent"],
+  "recommended": "Leave it out of v1; revisit after Phase 5",
+  "rationale": "It's cheap once paste search (Phase 5) exists, since both stores are local SQLite. But it couples two tools, and the Slack archiver may live on a different machine. Phase 5's paste search already answers the main question by hand.",
+  "target": "human" }
+:::
+
+:::question
+{ "id": "heuristic-loops-in-digest", "title": "Should heuristic (non-AI) open loops appear in the Digest's 'Sessions awaiting a reply' by default, given they are low-precision leads?",
+  "mode": "single", "options": ["Yes, ranked and labelled 'possible', with the noise exclusions on", "Only unanswered_question and todo kinds; question and offer only in Insights", "No; show them only in Insights"],
+  "recommended": "Only unanswered_question and todo kinds; question and offer only in Insights",
+  "rationale": "An unanswered AskUserQuestion or an incomplete task list is a strong signal. A reply ending in '?' was the weakest signal in a real human review of a similar detector, and 'Want me to...' offers are often rhetorical. Keeping the Digest to strong signals stops it becoming noise you learn to ignore.",
+  "target": "human" }
+:::
+
+:::question
+{ "id": "changed-since-phase", "title": "Which phase adds the consumer API (changed_since cursor and contract_version in /api/status)?",
+  "mode": "single", "options": ["Phase 2, with the search API", "Only when a consumer asks for it"],
+  "recommended": "Phase 2, with the search API",
+  "rationale": "The first known consumer reads files, so the API isn't urgent. But changed_since is a few lines over sessions.updated_at once the index exists, and adding it with the other session endpoints avoids reshaping the API later.",
+  "target": "agent" }
+:::
+
+:::question
+{ "id": "track-deferrals", "title": "Nothing tracks the work this plan defers. Once the GitHub repo exists, file issues for it?",
+  "mode": "single", "options": ["File one 'later' issue listing all of them", "File one issue each", "Leave them untracked; this plan records them"],
+  "recommended": "File one 'later' issue listing all of them",
+  "rationale": "Deferred items: gzip compression of cold raw files (§5), reusing a repo's existing herdr tab with pane split (§8a), an About-me profile (§3), and the v1 non-goals (other agents, multi-machine sync, cloud hosting). Once this plan is archived, these sentences are the only record. Nothing can be filed until the repo is created on GitHub.",
+  "target": "human" }
+:::
