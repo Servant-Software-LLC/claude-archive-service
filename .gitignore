@@ -1,0 +1,12 @@
+# Archived transcripts and the index: never commit (they hold code, secrets and private text)
+data/
+
+# .NET
+bin/
+obj/
+*.user
+.vs/
+TestResults/
+
+# macOS
+.DS_Store
