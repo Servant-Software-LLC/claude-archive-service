@@ -203,14 +203,35 @@ sealed class Herdr(IConfiguration cfg, ArchivePaths paths, Db db, ILogger<Herdr>
         if (pane == null) return new OpenResult("error", "herdr created a tab but did not say which pane it has", command, restored);
 
         var name = AgentName(s["title"] as string, label);
-        var (startCode, _, startErr) = Run(Exe!, ["agent", "start", name, "--kind", "claude", "--pane", pane, "--", "--resume", sessionId],
-            TimeSpan.FromSeconds(40));
+        var (startCode, startErr) = StartAgent(name, pane, sessionId);
         if (startCode != 0)
             return new OpenResult("error", $"Claude did not start in the new tab (it stays open so you can see why): {startErr.Trim()}", command, restored);
         BringTerminalForward();
         Poll();
         return new OpenResult("opened", $"Resumed in a new herdr tab \"{label}\"", command, restored);
     }
+
+    /// <summary>
+    /// herdr agent start, retried while herdr reports <c>agent_pane_busy</c>: a new tab's shell is still running its
+    /// startup files (path_helper, rc scripts) for a moment, and herdr only starts an agent at an idle prompt. How long
+    /// that takes depends on the machine and the shell config, so wait up to Herdr:ShellReadySeconds (default 15).
+    /// </summary>
+    (int Code, string Err) StartAgent(string name, string pane, string sessionId)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(Math.Max(0, cfg.GetValue("Herdr:ShellReadySeconds", 15)));
+        while (true)
+        {
+            var (code, stdout, err) = Run(Exe!, ["agent", "start", name, "--kind", "claude", "--pane", pane, "--", "--resume", sessionId],
+                TimeSpan.FromSeconds(40));
+            var busy = code != 0 && (err.Contains("agent_pane_busy") || stdout.Contains("agent_pane_busy"));
+            if (!busy || DateTime.UtcNow >= deadline)
+                return (code, busy ? $"the new tab's shell was still busy after {cfg.GetValue("Herdr:ShellReadySeconds", 15)} s (Herdr:ShellReadySeconds): {err.Trim()}" : err);
+            Sleep(TimeSpan.FromMilliseconds(250));
+        }
+    }
+
+    /// <summary>Waits between agent start retries. Tests replace it.</summary>
+    public Action<TimeSpan> Sleep { get; set; } = Thread.Sleep;
 
     /// <summary>herdr agent names: a lowercase letter, then lowercase letters, digits, '-' or '_', at most 32 characters.</summary>
     public static string AgentName(string? title, string fallback)

@@ -40,11 +40,12 @@ public class HerdrTests : IDisposable
 
     public void Dispose() => _env.Dispose();
 
-    Herdr NewHerdr(bool enabled = true, string terminal = "")
+    Herdr NewHerdr(bool enabled = true, string terminal = "", int shellReadySeconds = 15)
     {
         var cfg = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["Herdr:Enabled"] = enabled ? "true" : "false", ["Herdr:Path"] = "/fake/herdr", ["Herdr:TerminalApp"] = terminal,
+            ["Herdr:ShellReadySeconds"] = shellReadySeconds.ToString(System.Globalization.CultureInfo.InvariantCulture),
         }).Build();
         return new Herdr(cfg, _env.Paths, _env.Db)
         {
@@ -212,6 +213,37 @@ public class HerdrTests : IDisposable
         Assert.Equal($"cd '{_cwd.Replace("'", "'\\''")}' && claude --resume {Sid}", r.Command);
         Assert.Contains(TestEnv.SessionRel(Sid), r.Restored!);
         Assert.Empty(_calls);
+    }
+
+    const string Busy = """{"error":{"code":"agent_pane_busy","message":"agent target pane p9 is not an available shell"},"id":"cli:agent:start"}""";
+
+    [Fact]
+    public void Waits_for_the_new_tabs_shell_before_starting_claude()
+    {
+        var h = NewHerdr();
+        var sleeps = 0;
+        h.Sleep = _ => sleeps++;
+        var starts = 0;
+        var inner = h.Run;
+        h.Run = (exe, args, t) => args is ["agent", "start", ..] && ++starts <= 2 ? (1, "", Busy) : inner(exe, args, t);
+
+        var r = h.Open(Sid);
+
+        Assert.Equal("opened", r.Action);
+        Assert.Equal(3, starts); // busy, busy, started
+        Assert.Equal(2, sleeps);
+    }
+
+    [Fact]
+    public void Gives_up_when_the_shell_stays_busy_and_says_which_setting_to_raise()
+    {
+        var h = NewHerdr(shellReadySeconds: 0);
+        h.Sleep = _ => { };
+        _replies["agent start"] = (1, "", Busy);
+        var r = h.Open(Sid);
+        Assert.Equal("error", r.Action);
+        Assert.Contains("Herdr:ShellReadySeconds", r.Message);
+        Assert.Single(_calls, c => c.Length > 2 && c[1] == "agent" && c[2] == "start");
     }
 
     [Fact]

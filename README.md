@@ -109,7 +109,7 @@ Every other session has **Open in herdr**, which:
 2. refuses if a Claude Code process outside herdr has the session (resuming it twice would corrupt it);
 3. refuses if the session's directory no longer exists, and shows the path;
 4. puts a pruned transcript back into `~/.claude/projects/` from the archive: only files that are missing, never overwriting one, each logged to `data/restore.log`. This is the only time the service writes into `~/.claude`, and a restored, resumed session is new activity to any other tool that watches it;
-5. creates a tab in the session's directory, labelled with its folder name (`herdr tab create --cwd --label --focus`, in `Herdr:Workspace` if set), and starts `claude --resume <session>` in it (`herdr agent start`);
+5. creates a tab in the session's directory, labelled with its folder name (`herdr tab create --cwd --label --focus`, in `Herdr:Workspace` if set), and starts `claude --resume <session>` in it (`herdr agent start`). A new tab's shell is busy with its startup files for a moment, and herdr only starts an agent at an idle prompt, so the start is retried while herdr reports `agent_pane_busy`, for up to `Herdr:ShellReadySeconds` (15);
 6. brings `Herdr:TerminalApp` (for example `Ghostty`) to the front, if set.
 
 Every value in those commands comes from the archive's database, never from the request, and each runs as an argument list, never through a shell. The endpoint is POST-only behind the Origin check. Without herdr (`Herdr:Enabled: false`, or not installed) the button is **Copy resume command**: `cd '<dir>' && claude --resume <session>`, after the same restore.
