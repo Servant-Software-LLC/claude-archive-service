@@ -122,7 +122,7 @@ sealed class Digest(Db db, Herdr herdr, OpenLoops loops, IConfiguration cfg)
         var rows = db.Query("SELECT id, name, q, project, kind, seen_until, created FROM saved_searches ORDER BY name");
         foreach (var r in rows)
         {
-            var f = new SearchFilter { Q = (string)r["q"]!, Project = r["project"] as string, Kind = r["kind"] as string, From = (double)r["seen_until"]!, Recent = true, Limit = 3 };
+            var f = new SearchFilter { Q = (string)r["q"]!, Project = r["project"] as string, Kind = r["kind"] as string, From = (double)r["seen_until"]!, IncludeSubagents = false, Recent = true, Limit = 3 };
             r["new_matches"] = db.SearchCount(f);
             r["latest"] = Api.WithRefs(baseUrl, db.Search(f));
         }

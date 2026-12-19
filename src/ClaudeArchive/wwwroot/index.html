@@ -330,7 +330,7 @@ async function Recent(p) {
 // ---------------------------------------------------------------- Search
 async function Search(p) {
   const f = Object.fromEntries(["q", "project", "role", "kind", "from", "to", "branch", "model", "sort"].map(k => [k, p.get(k) || ""]));
-  const flags = { thinking: p.get("thinking") === "true", meta: p.get("meta") === "true", subagents: p.get("subagents") !== "false" };
+  const flags = { thinking: p.get("thinking") === "true", meta: p.get("meta") === "true", subagents: p.get("subagents") === "true" };
   main.innerHTML = `<div class="view"><div class="bar">
       <input type="search" id="sq" placeholder='Search everything: words, "exact phrase", a OR b, prefix*' value="${esc(f.q)}">
       <select id="sp">${await projectOptions(f.project)}</select>
@@ -363,7 +363,7 @@ async function Search(p) {
   if (p.get("find") === "1") { $("#fsbox").hidden = false; }
   const run = (patch = {}) => {
     const v = { ...f, q: $("#sq").value, project: $("#sp").value, role: $("#sr").value, kind: $("#sk").value, from: $("#sf").value, to: $("#st").value,
-                thinking: flags.thinking ? "true" : "", meta: flags.meta ? "true" : "", subagents: flags.subagents ? "" : "false", ...patch };
+                thinking: flags.thinking ? "true" : "", meta: flags.meta ? "true" : "", subagents: flags.subagents ? "true" : "", ...patch };
     go("/?" + qs({ view: "search", ...v }), true);
   };
   $("#sq").onkeydown = e => { if (e.key === "Enter") run(); };
@@ -380,7 +380,7 @@ async function Search(p) {
   const list = $("#sl");
   if (!f.q && !f.project && !f.from) { list.innerHTML = `<div class="empty">Type a query and press Enter. Press <kbd>/</kbd> anywhere to search.</div>`; return; }
   try {
-    const hits = await api("/api/search?" + qs({ ...f, thinking: flags.thinking, meta: flags.meta, subagents: flags.subagents ? "" : "false", limit: 100 }));
+    const hits = await api("/api/search?" + qs({ ...f, thinking: flags.thinking, meta: flags.meta, subagents: flags.subagents ? "true" : "false", limit: 100 }));
     list.innerHTML = hits.length ? hits.map(h => `<div class="card" data-session="${esc(h.session_id)}" data-uuid="${esc(h.uuid)}">
         <div class="meta"><b>${esc(h.project)}</b> <a href="/s/${esc(h.session_id)}/${esc(h.uuid)}">${esc(h.title)}</a> <span>${when(h.ts)}</span>
           <span class="badge">${esc(h.kind === "tool_use" ? "tool" : h.role + " · " + h.kind)}</span>
