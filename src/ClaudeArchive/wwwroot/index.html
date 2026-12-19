@@ -8,18 +8,21 @@
 <style>
 :root {
   --bg: #F5F4EE; --panel: #FFFFFF; --soft: #EDEBE3; --line: #DEDAD0; --text: #1F1E1D; --muted: #6E6A60;
-  --accent: #C96442; --accent-soft: #F4E3DA; --user: #F0EEE6; --code: #F2F0E8; --mark: #F6D8A8; --ok: #2F7D4F; --warn: #A1531F;
+  --accent: #C96442; --accent-soft: #F4E3DA; --user: #F0EEE6; --code: #F2F0E8; --mark: #F6D8A8; --ok: #2F7D4F; --warn: #A1531F; --act: #2F7D4F; --act-text: #fff;
   font-family: ui-sans-serif, -apple-system, "Segoe UI", system-ui, sans-serif; font-size: 14px;
 }
 @media (prefers-color-scheme: dark) {
   :root { --bg: #262624; --panel: #30302E; --soft: #383835; --line: #46453F; --text: #ECEBE6; --muted: #A5A196;
-    --accent: #D97757; --accent-soft: #4A342B; --user: #3A3936; --code: #1F1F1D; --mark: #6B4A1F; --ok: #6CC08B; --warn: #E3A06D; }
+    --accent: #D97757; --accent-soft: #4A342B; --user: #3A3936; --code: #1F1F1D; --mark: #6B4A1F; --ok: #6CC08B; --warn: #E3A06D; --act: #2F7D4F; --act-text: #fff; }
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text); display: flex; height: 100vh; overflow: hidden; }
 a { color: var(--accent); text-decoration: none; } a:hover { text-decoration: underline; }
 button { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 3px 9px; cursor: pointer; }
-button:hover { border-color: var(--accent); } button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+button:hover { border-color: var(--accent); }
+/* Actions (Open in herdr, Summarise, Refresh, Scan now…): filled, so they read as buttons beside links, and never look like a filter toggle. */
+button.act { background: var(--act); border-color: var(--act); color: var(--act-text); font-weight: 600; }
+button.act:hover { filter: brightness(1.12); border-color: var(--act); } button.act:disabled { opacity: 0.6; cursor: default; filter: none; } button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 input, select { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
 input:focus, select:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
 nav { width: 168px; flex: none; background: var(--soft); border-right: 1px solid var(--line); display: flex; flex-direction: column; padding: 12px 8px; gap: 2px; }
@@ -181,9 +184,9 @@ const liveBadge = (live, pane) => !live ? "" : pane
 // Focus pane when it is open in herdr, Open in herdr when it is not, Copy resume command without herdr.
 function openButton(sid, kind, live, pane) {
   if (kind === "subagent") return "";
-  if (pane) return `<button data-focus="${esc(sid)}">Focus pane</button>`;
+  if (pane) return `<button class="act" data-focus="${esc(sid)}">Focus pane</button>`;
   if (live) return "";
-  return `<button data-open="${esc(sid)}">${herdrEnabled ? "Open in herdr" : "Copy resume command"}</button>`;
+  return `<button class="act" data-open="${esc(sid)}">${herdrEnabled ? "Open in herdr" : "Copy resume command"}</button>`;
 }
 document.addEventListener("click", async e => {
   const b = e.target.closest("button[data-focus],button[data-open]");
@@ -341,12 +344,12 @@ async function Search(p) {
       <button data-flag="meta" class="${flags.meta ? "on" : ""}">meta</button>
       <button data-flag="subagents" class="${flags.subagents ? "on" : ""}">subagents</button>
       <button id="ss" class="${f.sort === "recent" ? "on" : ""}">newest first</button>
-      <button id="save" title="Keep this search in the Digest, which counts its new matches">save search</button>
+      <button class="act" id="save" title="Keep this search in the Digest, which counts its new matches">save search</button>
       <button id="fs" title="Paste text copied from a terminal or Slack to find the message it came from">find source…</button>
     </div>
     <div class="list" id="fsbox" hidden><textarea id="fst" rows="7" style="width:100%;font:inherit;padding:8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:inherit"
       placeholder="Paste text copied from a terminal or Slack. Markdown, quotes and line wrapping are ignored."></textarea>
-      <p><button id="fsgo" class="on">Find source</button> <span class="meta" id="fsn"></span></p></div>
+      <p><button id="fsgo" class="act">Find source</button> <span class="meta" id="fsn"></span></p></div>
     <div class="list" id="sl"></div></div>`;
   $("#fs").onclick = () => { $("#fsbox").hidden = !$("#fsbox").hidden; if (!$("#fsbox").hidden) $("#fst").focus(); };
   $("#fsgo").onclick = async () => {
@@ -447,7 +450,7 @@ async function openSession(pane, id, target, offset) {
 }
 async function showSummary(box, id) {
   const r = await fetch(`/api/summary/${encodeURIComponent(id)}`), d = await r.json().catch(() => ({}));
-  const button = label => `<button id="summarise">${label}</button>`;
+  const button = label => `<button class="act" id="summarise">${label}</button>`;
   if (!r.ok) {
     box.innerHTML = `<span class="meta">No summary yet${d.llm?.error ? `: ${esc(d.llm.error)}` : d.llm?.enabled === false ? " (local AI is off)" : "."}</span> ${d.llm?.enabled === false ? "" : button("Summarise")}`;
   } else {
@@ -532,7 +535,7 @@ async function Digest(p) {
   const none = t => `<div class="empty" style="padding:6px 0">${t}</div>`;
   main.innerHTML = `<div class="view"><div class="bar"><b>Since ${when(d.since)}</b>
       <select id="dsince">${[["", "last visit"], ["24h", "24 hours"], ["7d", "7 days"], ["30d", "30 days"]].map(([v, t]) => `<option value="${v}" ${p.get("since") === v || (!p.get("since") && !v) ? "selected" : ""}>${t}</option>`).join("")}</select>
-      <button id="seen" title="Move the marker to now. Reading the Digest never does that by itself.">mark all seen</button>
+      <button class="act" id="seen" title="Move the marker to now. Reading the Digest never does that by itself.">mark all seen</button>
       <span class="meta">Leads, not facts: these are guessed from how sessions ended.</span></div>
     <div class="list">
     ${sec("Sessions awaiting a reply", d.awaiting.map(l => loopCard(l)).join("") || none("Nothing is waiting on you."), "An unanswered question from Claude, a task list left unfinished, or a herdr pane reporting blocked. Oldest first.")}
@@ -579,7 +582,7 @@ async function InsightsView() {
   const why = d.error || d.llm?.error;
   main.innerHTML = `<div class="view"><div class="bar"><b>Insights</b>
       <span class="meta">${d.created ? `built ${when(d.created)} by ${esc(d.model || "a local model")} from the last 7 days of session summaries` : "not built yet"}</span>
-      <button id="refresh" ${d.refreshing ? "disabled" : ""}>${d.refreshing ? "Refreshing…" : "Refresh"}</button></div>
+      <button class="act" id="refresh" ${d.refreshing ? "disabled" : ""}>${d.refreshing ? "Refreshing…" : "Refresh"}</button></div>
     <div class="list">
     ${!d.llm?.enabled ? `<div class="banner">Local AI is off (<code>Llm:Enabled</code>), so there are no summaries or insights. Open loops below still come from heuristics.</div>`
       : why ? `<div class="banner">No local model right now: ${esc(why)} Open loops below still come from heuristics.</div>` : ""}
@@ -662,7 +665,7 @@ async function Live() {
       <div class="meta"><b>${esc(x.pane.workspaceLabel || x.pane.workspaceId || "")} / ${esc(x.pane.tabLabel || x.pane.tabId || "")}</b>
         <span class="badge ${x.pane.status === "working" ? "live" : x.pane.status === "blocked" ? "warn" : ""}">${esc(x.pane.status)}</span>
         <a href="/s/${esc(x.pane.sessionId)}">${esc(x.title || x.pane.sessionId)}</a> <span>${esc(x.project || "")}</span>
-        <span>last activity ${when(x.last_activity)}</span> <button data-focus="${esc(x.pane.sessionId)}">Focus pane</button></div></div>`).join("");
+        <span>last activity ${when(x.last_activity)}</span> <button class="act" data-focus="${esc(x.pane.sessionId)}">Focus pane</button></div></div>`).join("");
   main.innerHTML = `<div class="view"><div class="bar"><b>Claude sessions open in herdr</b>
       <span class="meta">${d.enabled ? `updated ${when(d.last_poll ? Date.parse(d.last_poll) / 1000 : null)}` : "herdr is not available"}${d.error ? ` · ${esc(d.error)}` : ""}</span></div>
     <div class="list">${rows || `<div class="empty">${d.enabled ? "No Claude panes open in herdr." : "herdr is not installed or Herdr:Enabled is false. Open in herdr becomes Copy resume command."}</div>`}</div></div>`;
@@ -695,7 +698,7 @@ async function Status() {
     ${s.parse_errors.length ? `<h3>Recent parse errors</h3><table class="kv">${s.parse_errors.map(e => `<tr><td>${when(e.created)}</td><td><code>${esc(e.path)}</code> at byte ${e.offset}: ${esc(e.error)}</td></tr>`).join("")}</table>` : ""}
     ${s.unknown_record_types.length ? `<h3>Record types the parser does not know</h3><table class="kv">${s.unknown_record_types.map(t => `<tr><td>${esc(t.type)}</td><td>${num(t.count)} lines, last from Claude Code ${esc(t.last_version || "?")}</td></tr>`).join("")}</table>` : ""}
     <h3>Claude Code versions seen</h3><table class="kv">${s.claude_code_versions.map(v => `<tr><td>${esc(v.version)}</td><td>${v.sessions} sessions, last ${when(v.last_seen)}</td></tr>`).join("")}</table>
-    <p><button id="rescan">Scan now</button> <button id="reindex">Rebuild the index</button></p>
+    <p><button class="act" id="rescan">Scan now</button> <button id="reindex">Rebuild the index</button></p>
   </div></div>`;
   $("#rescan").onclick = async () => { await fetch("/api/rescan", { method: "POST" }); setTimeout(Status, 1500); };
   $("#reindex").onclick = async () => { if (confirm("Re-read every transcript from the mirror?")) { await fetch("/api/reindex", { method: "POST" }); setTimeout(Status, 1500); } };
