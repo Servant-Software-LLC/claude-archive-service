@@ -20,6 +20,10 @@ body { margin: 0; background: var(--bg); color: var(--text); display: flex; heig
 a { color: var(--accent); text-decoration: none; } a:hover { text-decoration: underline; }
 button { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 3px 9px; cursor: pointer; }
 button:hover { border-color: var(--accent); }
+/* Filter toggles: outlined in the accent when off, filled with a check when on. */
+button.tog { color: var(--accent); border-color: var(--accent); background: transparent; }
+button.tog:hover { background: var(--accent-soft); }
+button.tog.on { background: var(--accent); color: #fff; } button.tog.on::before { content: "✓ "; }
 /* Actions (Open in herdr, Summarise, Refresh, Scan now…): filled blue, so they read as buttons beside the orange links, apart from the green live badge and the filter toggles. */
 button.act { background: var(--act); border-color: var(--act); color: var(--act-text); font-weight: 600; }
 button.act:hover { filter: brightness(1.12); border-color: var(--act); } button.act:disabled { opacity: 0.6; cursor: default; filter: none; } button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
@@ -278,11 +282,11 @@ async function Recent(p) {
   main.innerHTML = `<div class="view" id="rv"><div class="bar">
       <input type="search" id="rq" placeholder="Filter prompts and replies (FTS)" value="${esc(st.q)}">
       <select id="rp">${await projectOptions(st.project, st.headless)}</select>
-      ${["today", "24h", "7d", ""].map(s => `<button data-since="${s}" class="${st.since === s ? "on" : ""}">${s || "all"}</button>`).join("")}
-      <button id="rl" class="${st.live_only ? "on" : ""}">live only</button>
-      <button id="rg" class="${st.group ? "on" : ""}" title="One card per session: what is each session doing?">latest per session</button>
-      <button id="rs" class="${st.subagents ? "on" : ""}">subagents</button>
-      <button id="rh" class="${st.headless ? "on" : ""}" title="Headless runs: claude -p, the SDK, and sessions in temporary folders. Hidden unless this is on.">headless</button>
+      ${["today", "24h", "7d", ""].map(s => `<button data-since="${s}" class="tog ${st.since === s ? "on" : ""}">${s || "all"}</button>`).join("")}
+      <button id="rl" class="tog ${st.live_only ? "on" : ""}">live only</button>
+      <button id="rg" class="tog ${st.group ? "on" : ""}" title="One card per session: what is each session doing?">latest per session</button>
+      <button id="rs" class="tog ${st.subagents ? "on" : ""}">subagents</button>
+      <button id="rh" class="tog ${st.headless ? "on" : ""}" title="Headless runs: claude -p, the SDK, and sessions in temporary folders. Hidden unless this is on.">headless</button>
     </div><div class="list" id="rl2"></div></div>`;
   const set = (k, v) => go("/?" + qs({ ...{ project: st.project, since: st.since, q: st.q, live: st.live_only ? 1 : "", group: st.group, subagents: st.subagents ? 1 : "", headless: st.headless ? 1 : "" }, [k]: v }), true);
   $("#rq").onkeydown = e => { if (e.key === "Enter") set("q", e.target.value); };
@@ -344,11 +348,11 @@ async function Search(p) {
       <select id="sr">${["", "user", "assistant", "system"].map(r => `<option value="${r}" ${f.role === r ? "selected" : ""}>${r || "any role"}</option>`).join("")}</select>
       <select id="sk">${["", "text", "tool_use", "tool_result", "thinking", "compact"].map(r => `<option value="${r}" ${f.kind === r ? "selected" : ""}>${r || "any kind"}</option>`).join("")}</select>
       <input type="date" id="sf" value="${esc(f.from)}" title="from"> <input type="date" id="st" value="${esc(f.to)}" title="to">
-      <button data-flag="thinking" class="${flags.thinking ? "on" : ""}">thinking</button>
-      <button data-flag="meta" class="${flags.meta ? "on" : ""}">meta</button>
-      <button data-flag="subagents" class="${flags.subagents ? "on" : ""}">subagents</button>
-      <button data-flag="headless" class="${flags.headless ? "on" : ""}" title="Headless runs: claude -p, the SDK, and sessions in temporary folders. Hidden unless this is on.">headless</button>
-      <button id="ss" class="${f.sort === "recent" ? "on" : ""}">newest first</button>
+      <button data-flag="thinking" class="tog ${flags.thinking ? "on" : ""}">thinking</button>
+      <button data-flag="meta" class="tog ${flags.meta ? "on" : ""}">meta</button>
+      <button data-flag="subagents" class="tog ${flags.subagents ? "on" : ""}">subagents</button>
+      <button data-flag="headless" class="tog ${flags.headless ? "on" : ""}" title="Headless runs: claude -p, the SDK, and sessions in temporary folders. Hidden unless this is on.">headless</button>
+      <button id="ss" class="tog ${f.sort === "recent" ? "on" : ""}">newest first</button>
       <button class="act" id="save" title="Keep this search in the Digest, which counts its new matches">save search</button>
       <button id="fs" title="Paste text copied from a terminal or Slack to find the message it came from">find source…</button>
     </div>
@@ -402,27 +406,50 @@ async function Search(p) {
 
 // ---------------------------------------------------------------- Sessions and the transcript viewer
 async function Sessions(p, m) {
-  const project = p.get("project") || "", q = p.get("q") || "", headless = p.get("headless") === "1";
+  // The three columns are one selection: project, then session, then its transcript. Opening a session keeps the project
+  // and the list as they are; a link straight to a session (from Recent, Search or a ref) selects its project.
+  // project=* is "All projects" picked on purpose, so a session opened from it doesn't narrow the list to its project.
+  let project = p.get("project") === "*" ? "" : p.get("project") || "";
+  const q = p.get("q") || "", headless = p.get("headless") === "1";
+  const url = (path, o = {}) => {
+    const query = qs({ ...(path === "/" ? { view: "sessions" } : {}), project: project || (path === "/" ? "" : "*"), q, headless: headless ? 1 : "", ...o });
+    return query ? `${path}?${query}` : path;
+  };
   main.innerHTML = `<div class="cols">
     <div class="side" id="pl"></div>
-    <div class="sess"><div class="bar" style="padding:8px"><input type="search" id="fq" placeholder="Filter by title or id" value="${esc(q)}"> <button id="fh" class="${headless ? "on" : ""}" title="Headless runs: claude -p, the SDK, and sessions in temporary folders. Hidden unless this is on.">headless</button></div><div id="sl"></div></div>
+    <div class="sess"><div class="bar" style="padding:8px"><input type="search" id="fq" placeholder="Filter by title or id" value="${esc(q)}"> <button id="fh" class="tog ${headless ? "on" : ""}" title="Headless runs: claude -p, the SDK, and sessions in temporary folders. Hidden unless this is on.">headless</button></div><div id="sl"></div></div>
     <div class="read" id="rd"><div class="empty">Pick a session.</div></div></div>`;
+  const opened = m ? openSession($("#rd"), m[1], m[2]) : null;
+  if (m && !p.has("project")) {
+    const s = await opened;
+    if (s?.kind === "main" && s.encoded_dir) { project = s.encoded_dir; history.replaceState(null, "", url(location.pathname) + location.hash); }
+  }
   const ps = await projects(headless);
   $("#pl").innerHTML = `<div class="${project ? "" : "cur"}" data-p="">All projects <span class="n">${num(ps.reduce((a, x) => a + x.sessions, 0))}</span></div>` +
     ps.map(x => `<div class="${x.encoded_dir === project ? "cur" : ""}" data-p="${esc(x.encoded_dir)}" title="${esc(x.cwd)}">${esc(x.label)} <span class="n">${x.sessions}</span></div>`).join("");
+  $("#pl .cur")?.scrollIntoView({ block: "nearest" });
   for (const d of main.querySelectorAll("[data-p]")) d.onclick = () => go("/?" + qs({ view: "sessions", project: d.dataset.p, headless: headless ? 1 : "" }));
-  $("#fq").onkeydown = e => { if (e.key === "Enter") go("/?" + qs({ view: "sessions", project, q: e.target.value, headless: headless ? 1 : "" }), true); };
-  $("#fh").onclick = () => go("/?" + qs({ view: "sessions", project, q, headless: headless ? "" : 1 }), true);
+  $("#fq").onkeydown = e => { if (e.key === "Enter") go(url("/", { q: e.target.value }), true); };
+  $("#fh").onclick = () => go(url(m ? location.pathname : "/", { headless: headless ? "" : 1 }), true);
   const rows = await api("/api/sessions?" + qs({ project, q, headless: hl(headless), limit: 300 }));
   $("#sl").innerHTML = rows.map(s => `<div class="row" data-id="${esc(s.id)}"><div class="t">${esc(s.title)}</div>
       ${s.summary ? `<div class="sum">${esc(s.summary)}</div>` : ""}
       <div class="meta"><span>${when(s.ended_at)}</span><b>${esc(s.project)}</b><span>${s.prompt_count} prompts</span>
       ${s.source_deleted_at ? `<span class="badge">only in archive</span>` : ""}</div></div>`).join("") || `<div class="empty">No sessions.</div>`;
-  for (const r of main.querySelectorAll(".sess .row")) r.onclick = () => go(`/s/${r.dataset.id}` + (headless ? "?headless=1" : ""));
-  if (m) {
-    main.querySelector(`.sess .row[data-id="${CSS.escape(m[1])}"]`)?.classList.add("cur");
-    await openSession($("#rd"), m[1], m[2]);
-  }
+  const select = id => {
+    for (const r of main.querySelectorAll(".sess .row")) r.classList.toggle("cur", r.dataset.id === id);
+    main.querySelector(".sess .row.cur")?.scrollIntoView({ block: "nearest" });
+  };
+  // Opening a session changes the URL and the right column only, so the list keeps its place.
+  for (const r of main.querySelectorAll(".sess .row")) r.onclick = () => {
+    history.pushState(null, "", url(`/s/${r.dataset.id}`));
+    select(r.dataset.id);
+    $("#rd").scrollTop = 0;
+    openSession($("#rd"), r.dataset.id);
+  };
+  if (m) { select(m[1]); await opened; }
+  // A project picked on its own: open its newest session rather than an empty pane.
+  else if (project && !q && rows.length) { history.replaceState(null, "", url(`/s/${rows[0].id}`)); select(rows[0].id); await openSession($("#rd"), rows[0].id); }
 }
 
 const toolSummary = t => { const i = t.indexOf(": "); return i > 0 ? `<b>${esc(t.slice(0, i))}</b>${esc(t.slice(i))}` : `<b>${esc(t)}</b>`; };
@@ -453,6 +480,7 @@ async function openSession(pane, id, target, offset) {
   $("#earlier", ms)?.addEventListener("click", () => openSession(pane, id, null, Math.max(0, data.offset - 1500)));
   $("#later", ms)?.addEventListener("click", () => openSession(pane, id, null, data.offset + data.messages.length));
   if (target) { const t = ms.querySelector(".target"); if (t) t.scrollIntoView({ block: "center" }); }
+  return s;
 }
 async function showSummary(box, id) {
   const r = await fetch(`/api/summary/${encodeURIComponent(id)}`), d = await r.json().catch(() => ({}));
@@ -731,7 +759,7 @@ document.addEventListener("keydown", e => {
     cards[cursorIndex].scrollIntoView({ block: "nearest" });
   } else if (e.key === "Enter" && cursorIndex >= 0) {
     const c = cards[cursorIndex];
-    go(c.dataset.id ? `/s/${c.dataset.id}` : `/s/${c.dataset.session}/${c.dataset.uuid}`);
+    if (c.matches(".sess .row")) c.click(); else go(c.dataset.id ? `/s/${c.dataset.id}` : `/s/${c.dataset.session}/${c.dataset.uuid}`);
   } else if (e.key === "o" && cursorIndex >= 0) {
     // Open in herdr (or focus its pane) for the selected card's session.
     cards[cursorIndex].querySelector("button[data-focus],button[data-open]")?.click();

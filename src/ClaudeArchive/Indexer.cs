@@ -10,7 +10,7 @@ sealed record IndexResult(int Files, long Lines, long Messages, IReadOnlyCollect
 /// It keeps its own byte offsets per file, so it catches up after a crash or a restart independently of the mirror,
 /// and re-reads a file from the start when the mirror reports that its source was rewritten.
 /// </summary>
-sealed class Indexer(ArchivePaths paths, Db db, ILogger? log = null)
+sealed partial class Indexer(ArchivePaths paths, Db db, ILogger? log = null)
 {
     readonly Lock _lock = new();
 
@@ -234,10 +234,30 @@ sealed class Indexer(ArchivePaths paths, Db db, ILogger? log = null)
         return (long)q.ExecuteScalar()!;
     }
 
-    /// <summary>The repo or folder name: the last part of the cwd, or of the encoded folder name.</summary>
-    public static string DisplayName(string encoded, string? cwd) =>
-        cwd is { Length: > 0 } ? Path.GetFileName(cwd.TrimEnd('/', '\\')) is { Length: > 0 } n ? n : cwd
-            : encoded.Split('-', StringSplitOptions.RemoveEmptyEntries).LastOrDefault() ?? encoded;
+    /// <summary>
+    /// The repo or folder name: the last part of the cwd, or of the encoded folder name. A Claude Desktop session started
+    /// without a folder runs in a scratch workspace the app made for it (<c>…/scratch-workspaces/…/scratch-2026-11-03-13edf5</c>);
+    /// the app calls that "No folder", and so does the archive, with the date.
+    /// </summary>
+    public static string DisplayName(string encoded, string? cwd)
+    {
+        if (cwd is not { Length: > 0 }) return encoded.Split('-', StringSplitOptions.RemoveEmptyEntries).LastOrDefault() ?? encoded;
+        var name = Path.GetFileName(cwd.TrimEnd('/', '\\'));
+        if (name.Length == 0) return cwd;
+        return cwd.Replace('\\', '/').Contains("/scratch-workspaces/", StringComparison.Ordinal) && ScratchWorkspace().Match(name) is { Success: true } m
+            ? $"No folder ({m.Groups[1].Value})" : name;
+    }
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"^scratch-(\d{4}-\d{2}-\d{2})-[0-9a-f]+$")]
+    private static partial System.Text.RegularExpressions.Regex ScratchWorkspace();
+
+    /// <summary>Recompute every project's name, so a change to <see cref="DisplayName"/> reaches projects indexed before it.</summary>
+    public static void RenameProjects(Db db)
+    {
+        foreach (var p in db.Query("SELECT id, encoded_dir, cwd, display_name FROM projects"))
+            if (DisplayName((string)p["encoded_dir"]!, p["cwd"] as string) is var n && n != p["display_name"] as string)
+                db.Exec("UPDATE projects SET display_name=$n WHERE id=$id", ("$n", n), ("$id", p["id"]));
+    }
 
     (long Lines, long Messages, int Errors) IngestHistory(string rel, long from, long to) => db.InTransaction((c, tx) =>
     {

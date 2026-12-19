@@ -25,6 +25,7 @@ builder.Services.AddSingleton(sp =>
     indexer.SessionsChanged += sessions => { turns.Rebuild(sessions); loops.Detect(sessions); };
     indexer.ClearDerived += turns.Clear;
     indexer.ClearDerived += loops.Clear;
+    Indexer.RenameProjects(db);
     // A database indexed before turns or open loops existed: build them once.
     if (db.Count("SELECT COUNT(*) FROM turns") == 0)
         turns.Rebuild(db.Query("SELECT id FROM sessions").Select(r => (string)r["id"]!));

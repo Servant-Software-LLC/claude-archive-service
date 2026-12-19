@@ -164,4 +164,13 @@ public class IndexerTests : IDisposable
         Assert.Null(_env.Db.Session(Sid));
         Assert.Equal(0L, _env.Db.Count("SELECT COUNT(*) FROM messages"));
     }
+
+    [Theory]
+    [InlineData("/Users/test/repo", "repo")]
+    [InlineData("/Users/test/repo/", "repo")]
+    [InlineData("/Users/test/Library/Application Support/Claude/scratch-workspaces/u1/u2/scratch-2026-11-03-13edf5", "No folder (2026-11-03)")]
+    [InlineData("/Users/test/scratch-2026-11-03-13edf5", "scratch-2026-11-03-13edf5")] // only Claude Desktop's workspaces
+    [InlineData("/Users/test/Library/Application Support/Claude/scratch-workspaces/u1/u2/notes", "notes")]
+    public void Names_projects_by_folder_and_desktop_scratch_workspaces_as_no_folder(string cwd, string expected) =>
+        Assert.Equal(expected, Indexer.DisplayName("-x", cwd));
 }
