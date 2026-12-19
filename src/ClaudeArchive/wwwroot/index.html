@@ -225,8 +225,10 @@ function route() {
 }
 
 // ---------------------------------------------------------------- Recent
-let projectsCache = null;
-const projects = async () => projectsCache ??= label(await api("/api/projects"));
+// Headless runs (claude -p, the SDK, temporary folders) are hidden unless a view's "headless" toggle is on (headless=1).
+const projectsCache = {};
+const hl = on => on ? "true" : "false";
+const projects = async (headless = false) => projectsCache[headless] ??= label(await api("/api/projects?" + qs({ headless: hl(headless) })));
 // Folder names repeat (many repos are called "repo"): label duplicates with their parent folder.
 function label(ps) {
   const n = {}; for (const p of ps) n[p.display_name] = (n[p.display_name] || 0) + 1;
@@ -236,8 +238,8 @@ function label(ps) {
   }
   return ps;
 }
-async function projectOptions(sel) {
-  return `<option value="">All projects</option>` + (await projects()).map(p =>
+async function projectOptions(sel, headless = false) {
+  return `<option value="">All projects</option>` + (await projects(headless)).map(p =>
     `<option value="${esc(p.encoded_dir)}" ${p.encoded_dir === sel || p.display_name === sel ? "selected" : ""} title="${esc(p.cwd)}">${esc(p.label)}</option>`).join("");
 }
 function turnCard(t) {
@@ -272,25 +274,27 @@ function wireCards(root) {
 }
 async function Recent(p) {
   const st = { project: p.get("project") || "", since: p.get("since") || "", q: p.get("q") || "", live_only: p.get("live") === "1",
-               group: p.get("group") || "", subagents: p.get("subagents") === "1" };
+               group: p.get("group") || "", subagents: p.get("subagents") === "1", headless: p.get("headless") === "1" };
   main.innerHTML = `<div class="view" id="rv"><div class="bar">
       <input type="search" id="rq" placeholder="Filter prompts and replies (FTS)" value="${esc(st.q)}">
-      <select id="rp">${await projectOptions(st.project)}</select>
+      <select id="rp">${await projectOptions(st.project, st.headless)}</select>
       ${["today", "24h", "7d", ""].map(s => `<button data-since="${s}" class="${st.since === s ? "on" : ""}">${s || "all"}</button>`).join("")}
       <button id="rl" class="${st.live_only ? "on" : ""}">live only</button>
       <button id="rg" class="${st.group ? "on" : ""}" title="One card per session: what is each session doing?">latest per session</button>
       <button id="rs" class="${st.subagents ? "on" : ""}">subagents</button>
+      <button id="rh" class="${st.headless ? "on" : ""}" title="Headless runs: claude -p, the SDK, and sessions in temporary folders. Hidden unless this is on.">headless</button>
     </div><div class="list" id="rl2"></div></div>`;
-  const set = (k, v) => go("/?" + qs({ ...{ project: st.project, since: st.since, q: st.q, live: st.live_only ? 1 : "", group: st.group, subagents: st.subagents ? 1 : "" }, [k]: v }), true);
+  const set = (k, v) => go("/?" + qs({ ...{ project: st.project, since: st.since, q: st.q, live: st.live_only ? 1 : "", group: st.group, subagents: st.subagents ? 1 : "", headless: st.headless ? 1 : "" }, [k]: v }), true);
   $("#rq").onkeydown = e => { if (e.key === "Enter") set("q", e.target.value); };
   $("#rp").onchange = e => set("project", e.target.value);
   for (const b of main.querySelectorAll("[data-since]")) b.onclick = () => set("since", b.dataset.since);
   $("#rl").onclick = () => set("live", st.live_only ? "" : 1);
   $("#rg").onclick = () => set("group", st.group ? "" : "session");
   $("#rs").onclick = () => set("subagents", st.subagents ? "" : 1);
+  $("#rh").onclick = () => set("headless", st.headless ? "" : 1);
 
   const list = $("#rl2"), view = $("#rv");
-  const params = { q: st.q, project: st.project, since: st.since, live_only: st.live_only, group: st.group, subagents: st.subagents, limit: 50 };
+  const params = { q: st.q, project: st.project, since: st.since, live_only: st.live_only, group: st.group, subagents: st.subagents, headless: hl(st.headless), limit: 50 };
   const rows = await api("/api/recent?" + qs(params));
   let oldest = rows.at(-1)?.prompt_ts;
   list.innerHTML = rows.length ? rows.map(turnCard).join("") : `<div class="empty">No turns${st.since ? " in this period" : ""}.</div>`;
@@ -307,7 +311,7 @@ async function Recent(p) {
   };
   // Live updates: replace cards that changed; new ones wait behind a pill unless you are at the top.
   let pending = [];
-  stream = new EventSource("/api/recent/stream?" + qs({ q: st.q, project: st.project, live_only: st.live_only, subagents: st.subagents }));
+  stream = new EventSource("/api/recent/stream?" + qs({ q: st.q, project: st.project, live_only: st.live_only, subagents: st.subagents, headless: hl(st.headless) }));
   stream.addEventListener("turns", e => {
     for (const t of JSON.parse(e.data)) {
       const old = list.querySelector(`.card[data-session="${CSS.escape(t.session_id)}"][data-prompt="${CSS.escape(t.prompt_uuid)}"]`);
@@ -333,16 +337,17 @@ async function Recent(p) {
 // ---------------------------------------------------------------- Search
 async function Search(p) {
   const f = Object.fromEntries(["q", "project", "role", "kind", "from", "to", "branch", "model", "sort"].map(k => [k, p.get(k) || ""]));
-  const flags = { thinking: p.get("thinking") === "true", meta: p.get("meta") === "true", subagents: p.get("subagents") === "true" };
+  const flags = { thinking: p.get("thinking") === "true", meta: p.get("meta") === "true", subagents: p.get("subagents") === "true", headless: p.get("headless") === "true" };
   main.innerHTML = `<div class="view"><div class="bar">
       <input type="search" id="sq" placeholder='Search everything: words, "exact phrase", a OR b, prefix*' value="${esc(f.q)}">
-      <select id="sp">${await projectOptions(f.project)}</select>
+      <select id="sp">${await projectOptions(f.project, flags.headless)}</select>
       <select id="sr">${["", "user", "assistant", "system"].map(r => `<option value="${r}" ${f.role === r ? "selected" : ""}>${r || "any role"}</option>`).join("")}</select>
       <select id="sk">${["", "text", "tool_use", "tool_result", "thinking", "compact"].map(r => `<option value="${r}" ${f.kind === r ? "selected" : ""}>${r || "any kind"}</option>`).join("")}</select>
       <input type="date" id="sf" value="${esc(f.from)}" title="from"> <input type="date" id="st" value="${esc(f.to)}" title="to">
       <button data-flag="thinking" class="${flags.thinking ? "on" : ""}">thinking</button>
       <button data-flag="meta" class="${flags.meta ? "on" : ""}">meta</button>
       <button data-flag="subagents" class="${flags.subagents ? "on" : ""}">subagents</button>
+      <button data-flag="headless" class="${flags.headless ? "on" : ""}" title="Headless runs: claude -p, the SDK, and sessions in temporary folders. Hidden unless this is on.">headless</button>
       <button id="ss" class="${f.sort === "recent" ? "on" : ""}">newest first</button>
       <button class="act" id="save" title="Keep this search in the Digest, which counts its new matches">save search</button>
       <button id="fs" title="Paste text copied from a terminal or Slack to find the message it came from">find source…</button>
@@ -366,7 +371,7 @@ async function Search(p) {
   if (p.get("find") === "1") { $("#fsbox").hidden = false; }
   const run = (patch = {}) => {
     const v = { ...f, q: $("#sq").value, project: $("#sp").value, role: $("#sr").value, kind: $("#sk").value, from: $("#sf").value, to: $("#st").value,
-                thinking: flags.thinking ? "true" : "", meta: flags.meta ? "true" : "", subagents: flags.subagents ? "true" : "", ...patch };
+                thinking: flags.thinking ? "true" : "", meta: flags.meta ? "true" : "", subagents: flags.subagents ? "true" : "", headless: flags.headless ? "true" : "", ...patch };
     go("/?" + qs({ view: "search", ...v }), true);
   };
   $("#sq").onkeydown = e => { if (e.key === "Enter") run(); };
@@ -383,7 +388,7 @@ async function Search(p) {
   const list = $("#sl");
   if (!f.q && !f.project && !f.from) { list.innerHTML = `<div class="empty">Type a query and press Enter. Press <kbd>/</kbd> anywhere to search.</div>`; return; }
   try {
-    const hits = await api("/api/search?" + qs({ ...f, thinking: flags.thinking, meta: flags.meta, subagents: flags.subagents ? "true" : "false", limit: 100 }));
+    const hits = await api("/api/search?" + qs({ ...f, thinking: flags.thinking, meta: flags.meta, subagents: flags.subagents ? "true" : "false", headless: hl(flags.headless), limit: 100 }));
     list.innerHTML = hits.length ? hits.map(h => `<div class="card" data-session="${esc(h.session_id)}" data-uuid="${esc(h.uuid)}">
         <div class="meta"><b>${esc(h.project)}</b> <a href="/s/${esc(h.session_id)}/${esc(h.uuid)}">${esc(h.title)}</a> <span>${when(h.ts)}</span>
           <span class="badge">${esc(h.kind === "tool_use" ? "tool" : h.role + " · " + h.kind)}</span>
@@ -397,22 +402,23 @@ async function Search(p) {
 
 // ---------------------------------------------------------------- Sessions and the transcript viewer
 async function Sessions(p, m) {
-  const project = p.get("project") || "", q = p.get("q") || "";
+  const project = p.get("project") || "", q = p.get("q") || "", headless = p.get("headless") === "1";
   main.innerHTML = `<div class="cols">
     <div class="side" id="pl"></div>
-    <div class="sess"><div class="bar" style="padding:8px"><input type="search" id="fq" placeholder="Filter by title or id" value="${esc(q)}"></div><div id="sl"></div></div>
+    <div class="sess"><div class="bar" style="padding:8px"><input type="search" id="fq" placeholder="Filter by title or id" value="${esc(q)}"> <button id="fh" class="${headless ? "on" : ""}" title="Headless runs: claude -p, the SDK, and sessions in temporary folders. Hidden unless this is on.">headless</button></div><div id="sl"></div></div>
     <div class="read" id="rd"><div class="empty">Pick a session.</div></div></div>`;
-  const ps = await projects();
+  const ps = await projects(headless);
   $("#pl").innerHTML = `<div class="${project ? "" : "cur"}" data-p="">All projects <span class="n">${num(ps.reduce((a, x) => a + x.sessions, 0))}</span></div>` +
     ps.map(x => `<div class="${x.encoded_dir === project ? "cur" : ""}" data-p="${esc(x.encoded_dir)}" title="${esc(x.cwd)}">${esc(x.label)} <span class="n">${x.sessions}</span></div>`).join("");
-  for (const d of main.querySelectorAll("[data-p]")) d.onclick = () => go("/?" + qs({ view: "sessions", project: d.dataset.p }));
-  $("#fq").onkeydown = e => { if (e.key === "Enter") go("/?" + qs({ view: "sessions", project, q: e.target.value }), true); };
-  const rows = await api("/api/sessions?" + qs({ project, q, limit: 300 }));
+  for (const d of main.querySelectorAll("[data-p]")) d.onclick = () => go("/?" + qs({ view: "sessions", project: d.dataset.p, headless: headless ? 1 : "" }));
+  $("#fq").onkeydown = e => { if (e.key === "Enter") go("/?" + qs({ view: "sessions", project, q: e.target.value, headless: headless ? 1 : "" }), true); };
+  $("#fh").onclick = () => go("/?" + qs({ view: "sessions", project, q, headless: headless ? "" : 1 }), true);
+  const rows = await api("/api/sessions?" + qs({ project, q, headless: hl(headless), limit: 300 }));
   $("#sl").innerHTML = rows.map(s => `<div class="row" data-id="${esc(s.id)}"><div class="t">${esc(s.title)}</div>
       ${s.summary ? `<div class="sum">${esc(s.summary)}</div>` : ""}
       <div class="meta"><span>${when(s.ended_at)}</span><b>${esc(s.project)}</b><span>${s.prompt_count} prompts</span>
       ${s.source_deleted_at ? `<span class="badge">only in archive</span>` : ""}</div></div>`).join("") || `<div class="empty">No sessions.</div>`;
-  for (const r of main.querySelectorAll(".sess .row")) r.onclick = () => go(`/s/${r.dataset.id}`);
+  for (const r of main.querySelectorAll(".sess .row")) r.onclick = () => go(`/s/${r.dataset.id}` + (headless ? "?headless=1" : ""));
   if (m) {
     main.querySelector(`.sess .row[data-id="${CSS.escape(m[1])}"]`)?.classList.add("cur");
     await openSession($("#rd"), m[1], m[2]);

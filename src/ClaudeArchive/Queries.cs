@@ -20,6 +20,8 @@ sealed record SearchFilter
     public bool IncludeSubagents { get; init; } = true;
     /// <summary>Only these sessions (live in herdr); null means no restriction.</summary>
     public IReadOnlyCollection<string>? SessionIds { get; init; }
+    /// <summary>Headless.Args(false) to leave headless runs out; the default includes them.</summary>
+    public (string, object?)[] Headless { get; init; } = ClaudeArchive.Headless.IncludeAll;
     public bool Recent { get; init; }
     public int Limit { get; init; } = 50;
     public int Offset { get; init; }
@@ -71,6 +73,7 @@ sealed partial class Db
             AND ($branch IS NULL OR s.git_branch = $branch)
             AND ($model IS NULL OR instr(s.models, $model) > 0)
             AND ($ids IS NULL OR m.session_id IN (SELECT value FROM json_each($ids)))
+            AND {Headless.Sql}
             """;
         (string, object?)[] args =
         [
@@ -78,6 +81,7 @@ sealed partial class Db
             ("$project", f.Project), ("$session", f.Session), ("$from", f.From), ("$to", f.To), ("$role", f.Role), ("$kind", f.Kind),
             ("$branch", f.Branch), ("$model", f.Model),
             ("$ids", f.SessionIds is { } ids ? System.Text.Json.JsonSerializer.Serialize(ids) : null),
+            .. f.Headless,
         ];
         return (where, args, fts);
     }
@@ -115,7 +119,7 @@ sealed partial class Db
 
     public List<Dictionary<string, object?>> Sessions(string? project = null, double? from = null, double? to = null, string? q = null,
         string? kind = "main", double? changedSince = null, string? branch = null, IReadOnlyCollection<string>? ids = null,
-        int limit = 100, int offset = 0) => Query($"""
+        int limit = 100, int offset = 0, (string, object?)[]? headless = null) => Query($"""
         SELECT {SessionCols}
         FROM sessions s LEFT JOIN projects p ON p.id = s.project_id
         WHERE ($project IS NULL OR p.display_name = $project OR p.encoded_dir = $project OR p.cwd = $project)
@@ -125,12 +129,13 @@ sealed partial class Db
           AND ($changed IS NULL OR s.updated_at > $changed)
           AND ($branch IS NULL OR s.git_branch = $branch)
           AND ($ids IS NULL OR s.id IN (SELECT value FROM json_each($ids)))
+          AND {Headless.Sql}
         ORDER BY {(changedSince != null ? "s.updated_at ASC" : "s.ended_at DESC")}
         LIMIT $limit OFFSET $offset
-        """, ("$project", project), ("$from", from), ("$to", to), ("$q", string.IsNullOrWhiteSpace(q) ? null : q), ("$kind", kind),
+        """, [("$project", project), ("$from", from), ("$to", to), ("$q", string.IsNullOrWhiteSpace(q) ? null : q), ("$kind", kind),
         ("$changed", changedSince), ("$branch", branch),
         ("$ids", ids is null ? null : System.Text.Json.JsonSerializer.Serialize(ids)),
-        ("$limit", Math.Clamp(limit, 1, 1000)), ("$offset", Math.Max(offset, 0)));
+        ("$limit", Math.Clamp(limit, 1, 1000)), ("$offset", Math.Max(offset, 0)), .. headless ?? Headless.IncludeAll]);
 
     public Dictionary<string, object?>? Session(string id) => Query($"""
         SELECT {SessionCols}, s.raw_path, s.project_id
@@ -153,13 +158,13 @@ sealed partial class Db
           AND ($condensed = 0 OR (m.is_meta = 0 AND m.kind NOT IN ('tool_result', 'thinking', 'image')))
         """, ("$id", id), ("$condensed", condensed ? 1 : 0));
 
-    public List<Dictionary<string, object?>> Projects() => Query("""
+    public List<Dictionary<string, object?>> Projects((string, object?)[]? headless = null) => Query($"""
         SELECT p.id, p.encoded_dir, p.display_name, p.cwd,
                COUNT(s.id) AS sessions, MAX(s.ended_at) AS last_activity,
                SUM(CASE WHEN s.source_deleted_at IS NOT NULL THEN 1 ELSE 0 END) AS only_in_archive
-        FROM projects p LEFT JOIN sessions s ON s.project_id = p.id AND s.kind = 'main'
+        FROM projects p LEFT JOIN sessions s ON s.project_id = p.id AND s.kind = 'main' AND {Headless.Sql}
         GROUP BY p.id HAVING COUNT(s.id) > 0 ORDER BY last_activity DESC
-        """);
+        """, headless ?? Headless.IncludeAll);
 
     public List<Dictionary<string, object?>> Prompts(string? q, string? project, int limit)
     {

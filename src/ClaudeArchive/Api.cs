@@ -64,6 +64,9 @@ static class Api
     {
         var db = app.Services.GetRequiredService<Db>();
         var md = app.Services.GetRequiredService<Markdown>();
+        var headless = app.Services.GetRequiredService<Headless>();
+        // headless=false leaves headless runs (claude -p, the SDK, temporary folders) out; by default they are included.
+        (string, object?)[] Hl(bool? include) => headless.Args(include != false);
         var index = Path.Combine(app.Environment.WebRootPath ?? "wwwroot", "index.html");
 
         // ---- refs: a browser gets the dashboard opened there; curl and agents get markdown ----
@@ -92,23 +95,23 @@ static class Api
 
         app.MapGet("/api/search", (HttpRequest req, string? q, string? project, string? session, string? from, string? to, string? role,
             string? kind, string? branch, string? model, bool? meta, bool? thinking, bool? subagents, string? sort, int? limit, int? offset,
-            LiveSessions live, bool? live_only) =>
+            LiveSessions live, bool? live_only, bool? headless) =>
         {
             var f = new SearchFilter
             {
                 Q = q, Project = project, Session = session, From = Time(from), To = Time(to, endOfDay: true), Role = role, Kind = kind,
                 Branch = branch, Model = model, IncludeMeta = meta == true, IncludeThinking = thinking == true,
                 IncludeSubagents = subagents != false, Recent = sort == "recent", Limit = limit ?? 50, Offset = offset ?? 0,
-                SessionIds = live_only == true ? live.SessionIds : null,
+                SessionIds = live_only == true ? live.SessionIds : null, Headless = Hl(headless),
             };
             try { return Results.Ok(WithRefs(BaseUrl(req), db.Search(f))); }
             catch (SqliteException e) { return Results.BadRequest($"Bad search syntax (FTS5): {e.Message}"); }
         });
 
         app.MapGet("/api/sessions", (HttpRequest req, string? project, string? from, string? to, string? q, string? kind, string? branch,
-            double? changed_since, int? limit, int? offset, LiveSessions live, bool? live_only) =>
+            double? changed_since, int? limit, int? offset, LiveSessions live, bool? live_only, bool? headless) =>
             WithRefs(BaseUrl(req), db.Sessions(project, Time(from), Time(to, true), q, kind == "all" ? null : kind ?? "main", changed_since,
-                branch, live_only == true ? live.SessionIds : null, limit ?? 100, offset ?? 0)));
+                branch, live_only == true ? live.SessionIds : null, limit ?? 100, offset ?? 0, Hl(headless))));
 
         app.MapGet("/api/session/{id}", (HttpRequest req, string id, int? offset, int? limit, bool? condensed, string? at) =>
         {
@@ -128,7 +131,7 @@ static class Api
             return Results.Ok(new { session = s, total = db.TranscriptCount(id, false), offset = start, messages = WithRefs(BaseUrl(req), rows) });
         });
 
-        app.MapGet("/api/projects", () => db.Projects());
+        app.MapGet("/api/projects", (bool? headless) => db.Projects(Hl(headless)));
 
         app.MapGet("/api/prompts", (string? q, string? project, int? limit) =>
         {
@@ -252,20 +255,20 @@ static class Api
         // ---- Recent feed ----
 
         RecentFilter Recent(string? q, string? project, string? since, string? before, bool? live_only, bool? subagents, string? group,
-            int? limit, LiveSessions live) => new()
+            int? limit, LiveSessions live, bool? headless) => new()
         {
             Q = string.IsNullOrWhiteSpace(q) ? null : q, Project = string.IsNullOrWhiteSpace(project) ? null : project,
             Since = Since(since), Before = Time(before), SessionIds = live_only == true ? live.SessionIds : null,
-            IncludeSubagents = subagents == true, LatestPerSession = group == "session", Limit = limit ?? 50,
+            IncludeSubagents = subagents == true, LatestPerSession = group == "session", Limit = limit ?? 50, Headless = Hl(headless),
         };
 
         app.MapGet("/api/recent", (HttpRequest req, string? q, string? project, string? since, string? before, bool? live_only,
-            bool? subagents, string? group, int? limit, LiveSessions live) =>
-            TurnRows(BaseUrl(req), db.Recent(Recent(q, project, since, before, live_only, subagents, group, limit, live)), live));
+            bool? subagents, string? group, int? limit, LiveSessions live, bool? headless) =>
+            TurnRows(BaseUrl(req), db.Recent(Recent(q, project, since, before, live_only, subagents, group, limit, live, headless)), live));
 
         // Server-sent events: each event carries the turns (matching the same filters) that were added or changed.
         app.MapGet("/api/recent/stream", async (HttpContext ctx, string? q, string? project, bool? live_only, bool? subagents,
-            Turns turns, LiveSessions live) =>
+            Turns turns, LiveSessions live, bool? headless) =>
         {
             ctx.Response.ContentType = "text/event-stream";
             ctx.Response.Headers.CacheControl = "no-cache";
@@ -288,7 +291,7 @@ static class Api
                     if (!await wait) break;
                     var ids = new HashSet<long>();
                     while (reader.TryRead(out var batch)) ids.UnionWith(batch);
-                    var rows = db.Recent(Recent(q, project, null, null, live_only, subagents, null, 500, live) with { Ids = ids });
+                    var rows = db.Recent(Recent(q, project, null, null, live_only, subagents, null, 500, live, headless) with { Ids = ids });
                     if (rows.Count == 0) continue;
                     await ctx.Response.WriteAsync($"event: turns\ndata: {JsonSerializer.Serialize(TurnRows(BaseUrl(ctx.Request), rows, live))}\n\n", ct);
                     await ctx.Response.Body.FlushAsync(ct);

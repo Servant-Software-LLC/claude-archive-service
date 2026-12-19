@@ -123,6 +123,8 @@ sealed record RecentFilter
     public bool IncludeSubagents { get; init; }
     /// <summary>One turn per session: its latest.</summary>
     public bool LatestPerSession { get; init; }
+    /// <summary>Headless.Args(false) to leave headless runs out; the default includes them.</summary>
+    public (string, object?)[] Headless { get; init; } = ClaudeArchive.Headless.IncludeAll;
     public int Limit { get; init; } = 50;
 }
 
@@ -143,6 +145,7 @@ sealed partial class Db
               AND ($before IS NULL OR t.prompt_ts < $before)
               AND ($sessions IS NULL OR t.session_id IN (SELECT value FROM json_each($sessions)))
               AND ($ids IS NULL OR t.id IN (SELECT value FROM json_each($ids)))
+              AND {Headless.Sql}
               {(fts ? "AND t.id IN (SELECT rowid FROM turns_fts WHERE turns_fts MATCH $q)" : "")}
               {(f.LatestPerSession ? "AND t.prompt_ts = (SELECT MAX(t2.prompt_ts) FROM turns t2 WHERE t2.session_id = t.session_id)" : "")}
             ORDER BY t.prompt_ts DESC, t.id DESC
@@ -152,7 +155,7 @@ sealed partial class Db
         [
             ("$subagents", f.IncludeSubagents ? 1 : 0), ("$project", f.Project), ("$since", f.Since), ("$before", f.Before),
             ("$sessions", f.SessionIds is { } s ? JsonSerializer.Serialize(s) : null), ("$ids", f.Ids is { } i ? JsonSerializer.Serialize(i) : null),
-            ("$q", f.Q), ("$limit", Math.Clamp(f.Limit, 1, 500)),
+            ("$q", f.Q), ("$limit", Math.Clamp(f.Limit, 1, 500)), .. f.Headless,
         ];
         try { return Query(sql, args); }
         catch (SqliteException e) when (fts && LooksLikeSyntax(e))

@@ -140,7 +140,7 @@ public class OpenLoopTests : IDisposable
     [Fact]
     public void Configured_folders_are_excluded_and_a_user_only_session_too()
     {
-        var loops = Loops(new() { ["OpenLoops:ExcludeFolders:0"] = "/Users/test" });
+        var loops = Loops(new() { ["Headless:Folders:0"] = "/Users/test" });
         Assert.Empty(Run(Prompt("p1", "x") + Reply("r1", "Want me to continue?"), loops: loops));
         Assert.Empty(Run(Prompt("p1", "only the user spoke")));
     }

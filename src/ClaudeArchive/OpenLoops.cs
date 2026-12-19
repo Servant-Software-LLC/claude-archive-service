@@ -7,7 +7,7 @@ namespace ClaudeArchive;
 /// Heuristic open loops, from each session's final turn. They are leads, not facts: "ends with a question" is a weak
 /// signal, so unanswered_question and todo rank above question and offer. A new prompt in the session resolves the earlier
 /// turn's loops (it proves a reply, not that the work was done, so nothing is ever marked done). Noise is excluded:
-/// temp folders, headless runs (entrypoint sdk-cli by default), subagents, and sessions in which only the user spoke.
+/// headless runs (<see cref="Headless"/>), subagents, and sessions in which only the user spoke.
 /// </summary>
 sealed partial class OpenLoops(Db db, ArchivePaths paths, IConfiguration cfg)
 {
@@ -21,11 +21,7 @@ sealed partial class OpenLoops(Db db, ArchivePaths paths, IConfiguration cfg)
 
     TimeSpan Idle => TimeSpan.FromMinutes(cfg.GetValue("OpenLoops:IdleMinutes", 30));
 
-    string[] ExcludeEntrypoints => cfg.GetSection("OpenLoops:ExcludeEntrypoints").Get<string[]>() ?? ["sdk-cli"];
-
-    IEnumerable<string> ExcludeFolders =>
-        (cfg.GetSection("OpenLoops:ExcludeFolders").Get<string[]>() ?? []).Select(ArchivePaths.Expand)
-        .Concat(["/tmp/", "/private/tmp/", "/var/folders/", "/private/var/folders/", Path.GetTempPath()]);
+    readonly Headless headless = new(cfg);
 
     public void Clear() => db.Exec("DELETE FROM open_loops WHERE source = 'heuristic'");
 
@@ -42,9 +38,7 @@ sealed partial class OpenLoops(Db db, ArchivePaths paths, IConfiguration cfg)
     public bool Noise(Dictionary<string, object?> s)
     {
         if (s["kind"] as string != "main") return true;
-        if (s["entrypoint"] is string ep && ExcludeEntrypoints.Contains(ep, StringComparer.OrdinalIgnoreCase)) return true;
-        var cwd = s["cwd"] as string ?? "";
-        if (ExcludeFolders.Any(f => f.Length > 1 && (cwd + "/").StartsWith(f.TrimEnd('/') + "/", StringComparison.Ordinal))) return true;
+        if (headless.Is(s["entrypoint"] as string, s["cwd"] as string)) return true;
         // Only the "user" spoke: usually an agent prompting a subagent, or a test.
         return db.Count("SELECT COUNT(*) FROM messages WHERE session_id=$s AND role='assistant' AND is_meta=0", ("$s", s["id"])) == 0;
     }

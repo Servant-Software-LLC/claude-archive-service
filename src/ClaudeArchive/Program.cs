@@ -37,6 +37,7 @@ builder.Services.AddSingleton(sp =>
     return indexer;
 });
 builder.Services.AddSingleton(sp => new OpenLoops(db, paths, builder.Configuration) { Live = () => sp.GetRequiredService<LiveSessions>().SessionIds });
+builder.Services.AddSingleton<Headless>();
 builder.Services.AddSingleton<Digest>();
 builder.Services.AddSingleton<LocalLlm>();
 builder.Services.AddSingleton<ILlm>(sp => sp.GetRequiredService<LocalLlm>());

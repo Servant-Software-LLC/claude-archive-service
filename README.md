@@ -57,12 +57,14 @@ Linux works for development and CI. There is no systemd unit yet.
 
 Open https://localhost:5175 (or http://localhost:5176, which needs no certificate).
 
-- **Recent** (the landing page): every session's latest turns in one stream, newest first. A turn is a prompt you typed and Claude's final text reply, with the tool calls in between folded into a count. New turns arrive live over server-sent events; when you have scrolled down, a "N new" pill waits instead of moving the page. Filter by project, period (today, 24 h, 7 d), live sessions, or text, and switch to **latest per session** for a one-card-per-session overview of what every session is doing. A turn is *no reply yet* while Claude is still working and *interrupted* when the next prompt came before a reply. Subagents are hidden unless you ask for them.
+- **Recent** (the landing page): every session's latest turns in one stream, newest first. A turn is a prompt you typed and Claude's final text reply, with the tool calls in between folded into a count. New turns arrive live over server-sent events; when you have scrolled down, a "N new" pill waits instead of moving the page. Filter by project, period (today, 24 h, 7 d), live sessions, or text, and switch to **latest per session** for a one-card-per-session overview of what every session is doing. A turn is *no reply yet* while Claude is still working and *interrupted* when the next prompt came before a reply. Subagents are hidden unless you ask for them, and so are headless runs (see below).
 - **Digest**: what changed since you last looked. **Sessions awaiting a reply** (an `AskUserQuestion` Claude asked that nobody answered, a task list left unfinished, a herdr pane reporting `blocked`), oldest first; **possible open loops** found since; **saved searches** with their new-match counts (save one from Search); **activity** per project; and transcripts Claude Code will delete within three days. The Digest is pull-only: the archive sends no notifications. Reading it moves nothing; **mark all seen** moves the marker (until then it covers the last 7 days).
 - **Insights**: the week in review, written by a local model from session summaries: themes, decisions across sessions and the most interesting findings, each linked to its sessions, plus every open loop grouped by project. Rebuilt daily or with **Refresh**. Without a model it says why, and the heuristic open loops still show.
 - **Find source** (in Search): paste text copied from a terminal or Slack to find the message it came from. Markdown markers, backticks, link targets, smart quotes, bullets and line wrapping are ignored: both sides are normalised, the paste is cut into a few distinctive eight-word windows, each is looked up in a trigram index, and messages are ranked by how many windows they contain. The original reply ranks above later prompts that quoted it.
-- **Search**: full-text search with filters (project, role, kind, dates, thinking, meta, subagents), highlighted matches, and deep links (`/?view=search&q=...`). Subagents are left out unless you turn them on (`subagents=true` in the link); saved searches count top-level sessions only.
+- **Search**: full-text search with filters (project, role, kind, dates, thinking, meta, subagents), highlighted matches, and deep links (`/?view=search&q=...`). Subagents are left out unless you turn them on (`subagents=true` in the link); saved searches count top-level sessions only. Headless runs are left out too, unless you turn on **headless**.
 - **Sessions**: projects, their sessions (with each one's one-line summary), and the transcript, headed by its local-AI summary (outcome, decisions, open loops, artifacts) and a **Summarise** button: rendered markdown, one collapsible line per tool call with its result, collapsed thinking, compaction boundaries, subagent runs nested under the call that started them, and a copy-ref and copy-text button on every message. Opening a ref (`/s/<session>/<uuid>`) in a browser lands on that message.
+
+**Headless runs** are sessions nobody sat at: `claude -p` and the SDK (entrypoint `sdk-cli`), and sessions in temporary folders (`/tmp`, `/var/folders` and the system temp folder), which is where agents and test harnesses start them. Recent, Search and Sessions hide them, and projects that hold nothing else, unless you turn on **headless** (`headless=1` in the link); open loops never come from them. They stay archived, searchable through the API and MCP, and a ref to one still opens it. Settings: `Headless:Entrypoints` (default `["sdk-cli"]`; a list here replaces the default) and `Headless:Folders` (folders to add to the temporary ones, such as a benchmark's run folder).
 - **Live**: every [herdr](https://herdr.dev) pane running Claude, with its workspace, tab, status (idle, working, blocked, done) and session, and a **Focus pane** button.
 - **Stats**: sessions and tokens per day as simple bar charts (hover for the numbers, or open the table), and sessions, subagents and tokens per project and per model. Subagents are counted: their tokens are real usage.
 - **Status**: scans, mirror size, sessions that exist only in the archive, the coverage floor, index lag, parse errors, unknown record types and Claude Code versions.
@@ -81,7 +83,7 @@ An open loop is something a session left unfinished. They are found from each se
 
 The local model adds its own loops from each session's summary (`todo`, `follow_up`, `question`, `blocked`), catching things the heuristics can't, such as "agreed to revisit the retry policy after the load test". A loop you dismissed is not re-created when the summary is regenerated.
 
-A new prompt in the session resolves its earlier loops: it proves you replied, not that the work was done, so nothing is ever marked done. You can mark a loop **resolved** or **dismiss** it. Sessions that are noise raise none: headless runs (`claude -p` and the SDK, entrypoint `sdk-cli`), sessions in temporary folders, subagents, and sessions in which Claude never replied. Settings: `OpenLoops:ExcludeEntrypoints` (default `["sdk-cli"]`), `OpenLoops:ExcludeFolders` (folders to add to the temporary ones), `OpenLoops:IdleMinutes` (30).
+A new prompt in the session resolves its earlier loops: it proves you replied, not that the work was done, so nothing is ever marked done. You can mark a loop **resolved** or **dismiss** it. Sessions that are noise raise none: headless runs (see **Headless runs** above), subagents, and sessions in which Claude never replied. Setting: `OpenLoops:IdleMinutes` (30).
 
 ### Local AI (optional)
 
@@ -218,10 +220,10 @@ dotnet run --project src/ClaudeArchive -- purge --older-than <days>
 | `POST /api/rescan` | Scan now |
 | `POST /api/purge` | Deliberate deletion (see above) |
 | `POST /api/reindex` | Rebuild the index from the mirror |
-| `GET /api/search` | Full-text search. `q`, `project`, `session`, `from`, `to` (`yyyy-MM-dd` or ISO), `role` (`user`, `assistant`, `system`), `kind` (`text`, `thinking`, `tool_use`, `tool_result`, `compact`, …), `branch`, `model`, `meta=true`, `thinking=true`, `subagents=false`, `live_only=true`, `sort=recent`, `limit`, `offset` |
-| `GET /api/sessions` | Session summaries, newest first. `project`, `from`, `to`, `q` (title or first prompt), `kind` (`main`, `subagent`, `all`), `branch`, `live_only`, `limit`, `offset`. `changed_since=<unix seconds>` returns sessions whose `updated_at` is later, oldest change first, for consumers that sync incrementally |
+| `GET /api/search` | Full-text search. `q`, `project`, `session`, `from`, `to` (`yyyy-MM-dd` or ISO), `role` (`user`, `assistant`, `system`), `kind` (`text`, `thinking`, `tool_use`, `tool_result`, `compact`, …), `branch`, `model`, `meta=true`, `thinking=true`, `subagents=false`, `headless=false` (leave headless runs out), `live_only=true`, `sort=recent`, `limit`, `offset` |
+| `GET /api/sessions` | Session summaries, newest first. `project`, `from`, `to`, `q` (title or first prompt), `kind` (`main`, `subagent`, `all`), `branch`, `live_only`, `headless=false`, `limit`, `offset`. `changed_since=<unix seconds>` returns sessions whose `updated_at` is later, oldest change first, for consumers that sync incrementally |
 | `GET /api/session/{id}` | One session: summary, subagents, and messages (`offset`, `limit`, `condensed=true`, `at=<uuid>` to page around a message) |
-| `GET /api/projects` | Projects with session counts and last activity |
+| `GET /api/projects` | Projects with session counts and last activity. `headless=false` counts only sessions that aren't headless runs |
 | `GET /api/prompts` | Typed prompts from `history.jsonl`. `q`, `project`, `limit` |
 | `GET /s/{session}`, `GET /s/{session}/{uuid}` | Refs (see above) |
 | `GET /raw/{session}` | The archived transcript as JSONL, redacted line by line |
@@ -240,7 +242,7 @@ dotnet run --project src/ClaudeArchive -- purge --older-than <days>
 | `GET /api/live` | Claude panes in herdr and their sessions |
 | `POST /api/session/{id}/focus` | Focus the session's herdr pane |
 | `POST /api/session/{id}/open` | Open in herdr (see above), or restore and return the resume command without herdr |
-| `GET /api/recent` | Turns, newest first. `q`, `project`, `since` (`today`, `24h`, `7d`, `6h`, or a date), `before` (paging), `live_only`, `subagents`, `group=session`, `limit` |
+| `GET /api/recent` | Turns, newest first. `q`, `project`, `since` (`today`, `24h`, `7d`, `6h`, or a date), `before` (paging), `live_only`, `subagents`, `headless=false`, `group=session`, `limit` |
 | `GET /api/recent/stream` | Server-sent events: `event: turns` with the turns added or changed, filtered like `/api/recent` |
 | `GET /api/turn/{id}/tools` | The tool calls made during a turn |
 
