@@ -8,19 +8,19 @@
 <style>
 :root {
   --bg: #F5F4EE; --panel: #FFFFFF; --soft: #EDEBE3; --line: #DEDAD0; --text: #1F1E1D; --muted: #6E6A60;
-  --accent: #C96442; --accent-soft: #F4E3DA; --user: #F0EEE6; --code: #F2F0E8; --mark: #F6D8A8; --ok: #2F7D4F; --warn: #A1531F; --act: #2F7D4F; --act-text: #fff;
+  --accent: #C96442; --accent-soft: #F4E3DA; --user: #F0EEE6; --code: #F2F0E8; --mark: #F6D8A8; --ok: #2F7D4F; --warn: #A1531F; --act: #2563C9; --act-text: #fff;
   font-family: ui-sans-serif, -apple-system, "Segoe UI", system-ui, sans-serif; font-size: 14px;
 }
 @media (prefers-color-scheme: dark) {
   :root { --bg: #262624; --panel: #30302E; --soft: #383835; --line: #46453F; --text: #ECEBE6; --muted: #A5A196;
-    --accent: #D97757; --accent-soft: #4A342B; --user: #3A3936; --code: #1F1F1D; --mark: #6B4A1F; --ok: #6CC08B; --warn: #E3A06D; --act: #2F7D4F; --act-text: #fff; }
+    --accent: #D97757; --accent-soft: #4A342B; --user: #3A3936; --code: #1F1F1D; --mark: #6B4A1F; --ok: #6CC08B; --warn: #E3A06D; --act: #2563C9; --act-text: #fff; }
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text); display: flex; height: 100vh; overflow: hidden; }
 a { color: var(--accent); text-decoration: none; } a:hover { text-decoration: underline; }
 button { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 3px 9px; cursor: pointer; }
 button:hover { border-color: var(--accent); }
-/* Actions (Open in herdr, Summarise, Refresh, Scan now…): filled, so they read as buttons beside links, and never look like a filter toggle. */
+/* Actions (Open in herdr, Summarise, Refresh, Scan now…): filled blue, so they read as buttons beside the orange links, apart from the green live badge and the filter toggles. */
 button.act { background: var(--act); border-color: var(--act); color: var(--act-text); font-weight: 600; }
 button.act:hover { filter: brightness(1.12); border-color: var(--act); } button.act:disabled { opacity: 0.6; cursor: default; filter: none; } button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 input, select { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
