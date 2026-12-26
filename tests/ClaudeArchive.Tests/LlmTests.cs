@@ -32,7 +32,7 @@ public class LlmTests
     static LocalLlm New(FakeServer server, string url = "http://127.0.0.1:8098", string model = "local/test", string key = "k") =>
         new(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
-            ["Llm:Url"] = url, ["Llm:Model"] = model, ["Llm:ApiKey"] = key, ["Llm:ContextTokens"] = "1000",
+            ["Llm:Url"] = url, ["Llm:Model"] = model, ["Llm:ApiKey"] = key, ["Llm:ContextTokens"] = "1000", ["Llm:Darkbloom:Enabled"] = "false",
         }).Build(), handler: server);
 
     FakeServer Serving(string models, params string[] replies)
@@ -120,7 +120,7 @@ public class LlmTests
     [Fact]
     public async Task Nothing_configured_says_so()
     {
-        using var llm = new LocalLlm(new ConfigurationBuilder().Build(), handler: new FakeServer());
+        using var llm = new LocalLlm(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Llm:Darkbloom:Enabled"] = "false" }).Build(), handler: new FakeServer());
         Assert.Contains("No local model configured", await llm.Unavailable());
         using var off = new LocalLlm(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Llm:Enabled"] = "false" }).Build(), handler: new FakeServer());
         Assert.Contains("off", await off.Unavailable());
@@ -131,7 +131,7 @@ public class LlmTests
     {
         using var llm = new LocalLlm(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
-            ["Llm:ServerPath"] = "/bin/sh", ["Llm:ModelPath"] = "/nonexistent/model.gguf",
+            ["Llm:ServerPath"] = "/bin/sh", ["Llm:ModelPath"] = "/nonexistent/model.gguf", ["Llm:Darkbloom:Enabled"] = "false",
         }).Build(), handler: new FakeServer());
         Assert.Contains("/nonexistent/model.gguf does not exist", await llm.Unavailable());
     }

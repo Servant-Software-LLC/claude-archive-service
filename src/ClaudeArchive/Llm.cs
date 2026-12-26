@@ -24,7 +24,8 @@ interface ILlm
 }
 
 /// <summary>
-/// An OpenAI-compatible model on this machine. Prefers a configured server (Llm:Url, Llm:Model, Llm:ApiKey), used only
+/// An OpenAI-compatible model on this machine. First the best model a local Darkbloom already has loaded (see
+/// <see cref="Darkbloom"/>), trying the next loaded one when it is busy. Then a configured server (Llm:Url, Llm:Model, Llm:ApiKey), used only
 /// after /v1/models lists the configured model, because a port answering proves nothing about which model answers.
 /// Otherwise starts its own llama.cpp server (Llm:ServerPath, Llm:ModelPath) on Llm:Port with a random per-start key, and
 /// stops it after Llm:IdleMinutes. Every URL must be loopback: no text leaves the machine.
@@ -44,11 +45,14 @@ sealed partial class LocalLlm : ILlm, IDisposable
     (string Url, string? Key, string Model, bool Own)? _resolved;
     DateTime _resolvedAt;
     int? _ctx;
+    readonly Darkbloom _darkbloom;
+    (string Model, string Source)? _answered;
 
     public LocalLlm(IConfiguration cfg, ILogger<LocalLlm>? log = null, HttpMessageHandler? handler = null)
     {
         _cfg = cfg;
         _log = log;
+        _darkbloom = new Darkbloom(cfg);
         _http = handler is null ? new HttpClient { Timeout = TimeSpan.FromMinutes(10) } : new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(10) };
         _idle = new Timer(_ => StopIfIdle(), null, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1));
     }
@@ -62,27 +66,43 @@ sealed partial class LocalLlm : ILlm, IDisposable
     TimeSpan IdleStop => TimeSpan.FromMinutes(_cfg.GetValue("Llm:IdleMinutes", 10));
     string? Setting(string key) => _cfg[key] is { Length: > 0 } v ? v : null;
 
-    public string? Model => _resolved?.Model;
-    public string? Source => _resolved is { } r ? (r.Own ? "own" : "configured") : null;
+    /// <summary>The model that answered last, else the fallback that would answer now.</summary>
+    public string? Model => _answered?.Model ?? _resolved?.Model;
+    public string? Source => _answered?.Source ?? (_resolved is { } r ? (r.Own ? "own" : "configured") : null);
     public string? LastError { get; private set; }
 
     /// <summary>What is known now, without contacting or starting anything (status pages poll this).</summary>
     public object State => new
     {
         enabled = Enabled, model = Model, source = Source, error = LastError,
+        darkbloom = DarkbloomState(),
         own_server = _own is { HasExited: false } ? $"llama.cpp on 127.0.0.1:{Port}" : null,
         configured = Url != null ? "server" : ServerPath != null ? "own" : "none",
     };
+
+    /// <summary>Which Darkbloom models would be tried, best first, or why Darkbloom is skipped.</summary>
+    string DarkbloomState() => _darkbloom.Find() is var (t, skipped) && t != null
+        ? $"tried first: {string.Join(", ", t.Models)}" : $"skipped: {skipped}";
 
     /// <summary>Only 127.0.0.1, ::1 and localhost: transcripts never leave the machine, even redacted.</summary>
     public static bool IsLoopback(string url) =>
         Uri.TryCreate(url, UriKind.Absolute, out var u) && u.Scheme is "http" or "https"
         && (u.IsLoopback || u.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase));
 
-    public async Task<string?> Unavailable(CancellationToken ct = default) => await Resolve(ct) is null ? LastError ?? "No local model" : null;
+    public async Task<string?> Unavailable(CancellationToken ct = default)
+    {
+        if (!Enabled) return "Local AI is off (Llm:Enabled is false).";
+        if (_darkbloom.Find().Target != null) return null;
+        return await Resolve(ct) is null ? LastError ?? "No local model" : null;
+    }
 
-    public Task<int> BudgetChars(CancellationToken ct = default) =>
-        Task.FromResult((int)((_ctx ?? _cfg.GetValue("Llm:ContextTokens", 16384)) * 0.6 * 3));
+    /// <summary>Sized for the smallest model that may answer, since a busy Darkbloom hands the prompt to the fallback.</summary>
+    public Task<int> BudgetChars(CancellationToken ct = default)
+    {
+        var tokens = _ctx ?? _cfg.GetValue("Llm:ContextTokens", 16384);
+        if (_darkbloom.Find().Target is { } t) tokens = Math.Min(tokens, t.ContextTokens);
+        return Task.FromResult((int)(tokens * 0.6 * 3));
+    }
 
     async Task<(string Url, string? Key, string Model, bool Own)?> Resolve(CancellationToken ct)
     {
@@ -90,7 +110,6 @@ sealed partial class LocalLlm : ILlm, IDisposable
         await _gate.WaitAsync(ct);
         try
         {
-            _lastUse = DateTime.UtcNow;
             if (_resolved is { } r && (r.Own ? _own is { HasExited: false } : DateTime.UtcNow - _resolvedAt < TimeSpan.FromMinutes(1))) return r;
             _resolved = null;
 
@@ -247,7 +266,29 @@ sealed partial class LocalLlm : ILlm, IDisposable
 
     public async Task<JsonElement?> Json(string system, string user, string schemaName, JsonObject schema, CancellationToken ct = default)
     {
+        if (!Enabled) { LastError = "Local AI is off (Llm:Enabled is false)."; return null; }
+        if (_darkbloom.Find().Target is { } t)
+            foreach (var model in t.Models)
+            {
+                var (result, outcome) = await Ask(t.Url, t.Key, model, "darkbloom", system, user, schemaName, schema, ct);
+                if (result != null) return result;
+                if (outcome == Outcome.Unreachable) break; // no point trying its other models
+                _log?.LogInformation("Darkbloom model {Model} did not answer usably ({Outcome}); trying the next", model, outcome);
+            }
         if (await Resolve(ct) is not { } r) return null;
+        _lastUse = DateTime.UtcNow;
+        var (own, how) = await Ask(r.Url, r.Key, r.Model, r.Own ? "own" : "configured", system, user, schemaName, schema, ct);
+        _lastUse = DateTime.UtcNow;
+        if (how == Outcome.Unreachable) _resolved = null;
+        return own;
+    }
+
+    enum Outcome { Ok, Busy, Unusable, Unreachable }
+
+    async Task<(JsonElement?, Outcome)> Ask(string url, string? key, string model, string source,
+        string system, string user, string schemaName, JsonObject schema, CancellationToken ct)
+    {
+        var label = source == "darkbloom" ? $"Darkbloom ({model})" : "The model";
         // Constrained output first; if the server ignores or rejects it, JSON mode with validation, then one retry.
         foreach (var mode in new[] { "json_schema", "json_object", "json_object" })
         {
@@ -257,35 +298,40 @@ sealed partial class LocalLlm : ILlm, IDisposable
             var sys = mode == "json_schema" ? system : system + "\n\nAnswer with one JSON object matching this JSON schema, and nothing else:\n" + schema.ToJsonString();
             var body = new JsonObject
             {
-                ["model"] = r.Model, ["temperature"] = 0.2, ["max_tokens"] = _cfg.GetValue("Llm:MaxTokens", 2048),
+                ["model"] = model, ["temperature"] = 0.2, ["max_tokens"] = _cfg.GetValue("Llm:MaxTokens", 2048),
                 ["messages"] = new JsonArray(new JsonObject { ["role"] = "system", ["content"] = sys }, new JsonObject { ["role"] = "user", ["content"] = user }),
                 ["response_format"] = format,
                 ["chat_template_kwargs"] = new JsonObject { ["enable_thinking"] = false },
                 ["reasoning_effort"] = "none",
             };
-            using var req = new HttpRequestMessage(HttpMethod.Post, r.Url + "/v1/chat/completions")
+            using var req = new HttpRequestMessage(HttpMethod.Post, url + "/v1/chat/completions")
             {
                 Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json"),
             };
-            if (r.Key != null) req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", r.Key);
+            if (key != null) req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
             try
             {
                 using var res = await _http.SendAsync(req, ct);
-                _lastUse = DateTime.UtcNow;
                 var text = await res.Content.ReadAsStringAsync(ct);
-                if (!res.IsSuccessStatusCode) { LastError = $"The model answered {(int)res.StatusCode}: {Trim(text)}"; continue; }
+                if (res.StatusCode == System.Net.HttpStatusCode.TooManyRequests) { LastError = $"{label} is busy (429): {Trim(text)}"; return (null, Outcome.Busy); }
+                if (!res.IsSuccessStatusCode) { LastError = $"{label} answered {(int)res.StatusCode}: {Trim(text)}"; continue; }
                 using var doc = JsonDocument.Parse(text);
                 var content = doc.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString() ?? "";
-                if (ParseObject(content, schema) is { } parsed) return parsed;
-                LastError = $"The model's answer was not the JSON asked for: {Trim(content)}";
+                if (ParseObject(content, schema) is { } parsed)
+                {
+                    _answered = (model, source);
+                    LastError = null;
+                    return (parsed, Outcome.Ok);
+                }
+                LastError = $"{label}'s answer was not the JSON asked for: {Trim(content)}";
             }
             catch (Exception e) when (e is HttpRequestException or JsonException or KeyNotFoundException or InvalidOperationException or IndexOutOfRangeException)
             {
-                LastError = $"Calling the model failed: {e.Message}";
-                _resolved = null;
+                LastError = $"Calling {(source == "darkbloom" ? label : "the model")} failed: {e.Message}";
+                if (e is HttpRequestException) return (null, Outcome.Unreachable);
             }
         }
-        return null;
+        return (null, Outcome.Unusable);
     }
 
     /// <summary>The first JSON object in a reply, with any &lt;think&gt; block and code fence removed, holding every required key.</summary>

@@ -205,8 +205,9 @@ sealed partial class Summaries(Db db, ILlm llm, OpenLoops loops, IConfiguration 
         {
             try
             {
-                if (await llm.Unavailable(stop) is null)
-                    foreach (var id in Due(cfg.GetValue("Summaries:PerPass", 20)))
+                // Only ask for a model when there is work: asking can start the archive's own server.
+                if (Due(cfg.GetValue("Summaries:PerPass", 20)) is { Count: > 0 } due && await llm.Unavailable(stop) is null)
+                    foreach (var id in due)
                     {
                         if (stop.IsCancellationRequested) break;
                         var (_, error) = await Summarise(id, stop);
