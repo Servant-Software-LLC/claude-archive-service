@@ -40,13 +40,15 @@ public class HerdrTests : IDisposable
 
     public void Dispose() => _env.Dispose();
 
-    Herdr NewHerdr(bool enabled = true, string terminal = "", int shellReadySeconds = 15)
+    Herdr NewHerdr(bool enabled = true, string terminal = "", int shellReadySeconds = 15, Dictionary<string, string?>? extra = null)
     {
-        var cfg = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        var settings = new Dictionary<string, string?>
         {
             ["Herdr:Enabled"] = enabled ? "true" : "false", ["Herdr:Path"] = "/fake/herdr", ["Herdr:TerminalApp"] = terminal,
             ["Herdr:ShellReadySeconds"] = shellReadySeconds.ToString(System.Globalization.CultureInfo.InvariantCulture),
-        }).Build();
+        };
+        foreach (var (k, v) in extra ?? []) settings[k] = v;
+        var cfg = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
         return new Herdr(cfg, _env.Paths, _env.Db)
         {
             Markers = () => _markers,
@@ -267,5 +269,74 @@ public class HerdrTests : IDisposable
         var name = Herdr.AgentName(title, fallback);
         Assert.Equal(expected, name);
         Assert.Matches("^[a-z][a-z0-9_-]{0,31}$", name);
+    }
+
+    // ---------------------------------------------------------------- reusing the folder's tab
+
+    /// <summary>Tab t5 ("repo tab") has <paramref name="count"/> panes, the first in the session's folder; p50 is <paramref name="w"/>×<paramref name="h"/>.</summary>
+    void FolderTab(int count = 2, int w = 200, int h = 50)
+    {
+        var cwd = System.Text.Json.JsonSerializer.Serialize(_cwd + "/");
+        var panes = Enumerable.Range(0, count).Select(i =>
+            $$"""{"pane_id":"p5{{i}}","tab_id":"t5","workspace_id":"w1","agent":{{(i == 0 ? "\"claude\"" : "null")}},"cwd":{{(i == 0 ? cwd : "\"/elsewhere\"")}},"focused":false}""");
+        _replies["pane list"] = (0, $$$"""{"id":"1","result":{"type":"pane_list","panes":[{"pane_id":"p3","tab_id":"t2","workspace_id":"w1","agent":null,"cwd":"/z"},{{{string.Join(",", panes)}}}]}}""", "");
+        _replies["tab list"] = (0, """{"id":"2","result":{"type":"tab_list","tabs":[{"tab_id":"t2","label":"shell"},{"tab_id":"t5","label":"repo tab"}]}}""", "");
+        var rects = Enumerable.Range(0, count).Select(i => i == 0
+            ? $$$"""{"pane_id":"p50","rect":{"x":0,"y":0,"width":{{{w}}},"height":{{{h}}}}}"""
+            : $$$"""{"pane_id":"p5{{{i}}}","rect":{"x":0,"y":0,"width":20,"height":10}}""");
+        _replies["pane layout"] = (0, $$$$"""{"id":"8","result":{"type":"pane_layout","layout":{"tab_id":"t5","panes":[{{{{string.Join(",", rects)}}}}]}}}""", "");
+        _replies["pane split"] = (0, """{"id":"9","result":{"type":"pane_split","pane":{"pane_id":"p77"}}}""", "");
+    }
+
+    [Theory]
+    [InlineData(200, 50, "right")] // wide on screen
+    [InlineData(90, 50, "down")]   // tall on screen: cells are about twice as tall as wide
+    public void Splits_the_largest_pane_of_the_tab_open_for_the_folder(int w, int h, string direction)
+    {
+        FolderTab(w: w, h: h);
+        var r = NewHerdr().Open(Sid);
+        Assert.Equal("opened", r.Action);
+        Assert.Equal("Resumed in a new pane in herdr tab \"repo tab\"", r.Message);
+        Assert.Equal(new[] { "/fake/herdr", "pane", "split", "p50", "--direction", direction, "--cwd", _cwd, "--focus" },
+            _calls.Single(c => c[1] == "pane" && c[2] == "split"));
+        Assert.Equal("p77", _calls.Single(c => c[1] == "agent" && c[2] == "start")[7]);
+        Assert.DoesNotContain(_calls, c => c[1] == "tab" && c[2] == "create");
+    }
+
+    [Fact]
+    public void A_full_tab_gets_a_new_tab_instead()
+    {
+        FolderTab(count: 4);
+        Assert.Equal("opened", NewHerdr().Open(Sid).Action);
+        Assert.DoesNotContain(_calls, c => c[1] == "pane" && c[2] == "split");
+        Assert.Single(_calls, c => c[1] == "tab" && c[2] == "create");
+    }
+
+    [Fact]
+    public void A_failed_split_falls_back_to_a_new_tab()
+    {
+        FolderTab();
+        _replies["pane split"] = (1, "", "no room");
+        var r = NewHerdr().Open(Sid);
+        Assert.Equal("opened", r.Action);
+        Assert.Contains("new herdr tab", r.Message);
+        Assert.Equal("p9", _calls.Single(c => c[1] == "agent" && c[2] == "start")[7]);
+    }
+
+    [Fact]
+    public void ReuseTab_false_always_opens_a_tab()
+    {
+        FolderTab();
+        Assert.Equal("opened", NewHerdr(extra: new() { ["Herdr:ReuseTab"] = "false" }).Open(Sid).Action);
+        Assert.DoesNotContain(_calls, c => c[1] == "pane" && c[2] == "split");
+    }
+
+    [Fact]
+    public void Only_tabs_in_the_configured_workspace_are_reused()
+    {
+        FolderTab();
+        NewHerdr(extra: new() { ["Herdr:Workspace"] = "w2" }).Open(Sid);
+        Assert.DoesNotContain(_calls, c => c[1] == "pane" && c[2] == "split");
+        Assert.Contains("w2", _calls.Single(c => c[1] == "tab" && c[2] == "create"));
     }
 }

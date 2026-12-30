@@ -170,7 +170,10 @@ sealed class Herdr(IConfiguration cfg, ArchivePaths paths, Db db, ILogger<Herdr>
         return new OpenResult("focused", $"Focused {pane.TabLabel ?? "its tab"}");
     }
 
-    /// <summary>Open in herdr: focus if live; otherwise restore a pruned transcript and resume it in a new tab.</summary>
+    /// <summary>
+    /// Open in herdr: focus if live; otherwise restore a pruned transcript and resume it in a new pane of the tab already
+    /// open for its folder (see <see cref="SplitTarget"/>), else in a new tab.
+    /// </summary>
     public OpenResult Open(string sessionId)
     {
         if (!Guid.TryParse(sessionId, out _)) return new OpenResult("error", "Only a main session (a GUID) can be resumed");
@@ -189,30 +192,94 @@ sealed class Herdr(IConfiguration cfg, ArchivePaths paths, Db db, ILogger<Herdr>
             return new OpenResult("copy", "herdr is not available: run this in a terminal", command, restored);
 
         var label = Path.GetFileName(cwd.TrimEnd('/')) is { Length: > 0 } b ? b : cwd;
-        List<string> create = ["tab", "create", "--cwd", cwd, "--label", label, "--focus"];
-        if (cfg["Herdr:Workspace"] is { Length: > 0 } ws) create.AddRange(["--workspace", ws]);
-        var (code, stdout, err) = Run(Exe!, create, TimeSpan.FromSeconds(15));
-        if (code != 0) return new OpenResult("error", $"herdr tab create failed: {err.Trim()}", command, restored);
-        string? pane;
-        try
+        string? pane = null, where = null;
+        if (SplitTarget(cwd) is { } target)
         {
-            using var doc = JsonDocument.Parse(stdout);
-            pane = Parser.Str(doc.RootElement.GetProperty("result").GetProperty("root_pane"), "pane_id");
+            var (splitCode, splitOut, splitErr) = Run(Exe!, ["pane", "split", target.Pane, "--direction", target.Direction, "--cwd", cwd, "--focus"],
+                TimeSpan.FromSeconds(15));
+            pane = splitCode == 0 ? CreatedPane(splitOut, "pane") : null;
+            if (pane != null) where = $"a new pane in herdr tab \"{target.TabLabel}\"";
+            else log?.LogWarning("herdr pane split failed, opening a new tab instead: {Error}", splitErr.Trim());
         }
-        catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException) { pane = null; }
-        if (pane == null) return new OpenResult("error", "herdr created a tab but did not say which pane it has", command, restored);
+        if (pane == null)
+        {
+            List<string> create = ["tab", "create", "--cwd", cwd, "--label", label, "--focus"];
+            if (cfg["Herdr:Workspace"] is { Length: > 0 } ws) create.AddRange(["--workspace", ws]);
+            var (code, stdout, err) = Run(Exe!, create, TimeSpan.FromSeconds(15));
+            if (code != 0) return new OpenResult("error", $"herdr tab create failed: {err.Trim()}", command, restored);
+            pane = CreatedPane(stdout, "root_pane");
+            if (pane == null) return new OpenResult("error", "herdr created a tab but did not say which pane it has", command, restored);
+            where = $"a new herdr tab \"{label}\"";
+        }
 
         var name = AgentName(s["title"] as string, label);
         var (startCode, startErr) = StartAgent(name, pane, sessionId);
         if (startCode != 0)
-            return new OpenResult("error", $"Claude did not start in the new tab (it stays open so you can see why): {startErr.Trim()}", command, restored);
+            return new OpenResult("error", $"Claude did not start in {where} (it stays open so you can see why): {startErr.Trim()}", command, restored);
         BringTerminalForward();
         Poll();
-        return new OpenResult("opened", $"Resumed in a new herdr tab \"{label}\"", command, restored);
+        return new OpenResult("opened", $"Resumed in {where}", command, restored);
+    }
+
+    /// <summary>The pane id in a creation response: <c>.result.root_pane</c> for tab create, <c>.result.pane</c> for pane split.</summary>
+    static string? CreatedPane(string stdout, string field)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(stdout);
+            return Parser.Str(doc.RootElement.GetProperty("result").GetProperty(field), "pane_id");
+        }
+        catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException) { return null; }
+    }
+
+    public sealed record Split(string Pane, string Direction, string TabLabel);
+
+    /// <summary>
+    /// Where to split instead of opening a tab: a tab with a pane in the session's folder (preferring the focused tab, and
+    /// only in Herdr:Workspace when set) that has fewer than Herdr:MaxPanesPerTab panes (default 4). Its largest pane is
+    /// split right when it is wide and down when it is tall, so repeated splits don't make thin columns. Null when
+    /// Herdr:ReuseTab is false or nothing fits; any herdr error also means a new tab.
+    /// </summary>
+    public Split? SplitTarget(string cwd)
+    {
+        if (!cfg.GetValue("Herdr:ReuseTab", true)) return null;
+        try
+        {
+            if (Result("pane", "list")?.GetProperty("panes") is not { ValueKind: JsonValueKind.Array } list) return null;
+            var panes = list.EnumerateArray().ToList();
+            static string Norm(string? d) => (d ?? "").TrimEnd('/');
+            var want = Norm(cwd);
+            var workspace = cfg["Herdr:Workspace"] is { Length: > 0 } w ? w : null;
+            var here = panes.Where(p => (Norm(Parser.Str(p, "foreground_cwd")) == want || Norm(Parser.Str(p, "cwd")) == want)
+                                        && (workspace == null || Parser.Str(p, "workspace_id") == workspace)
+                                        && Parser.Str(p, "tab_id") != null).ToList();
+            if (here.Count == 0) return null;
+            var max = cfg.GetValue("Herdr:MaxPanesPerTab", 4);
+            var tab = here.Select(p => Parser.Str(p, "tab_id")!).Distinct()
+                .Select(t => (Id: t, Count: panes.Count(p => Parser.Str(p, "tab_id") == t),
+                              Focused: panes.Any(p => Parser.Str(p, "tab_id") == t && p.TryGetProperty("focused", out var f) && f.ValueKind == JsonValueKind.True)))
+                .Where(t => t.Count < max).OrderByDescending(t => t.Focused).Select(t => t.Id).FirstOrDefault();
+            if (tab == null) return null;
+
+            var anyPane = Parser.Str(panes.First(p => Parser.Str(p, "tab_id") == tab), "pane_id")!;
+            if (Result("pane", "layout", "--pane", anyPane)?.GetProperty("layout").GetProperty("panes") is not { ValueKind: JsonValueKind.Array } rects) return null;
+            var biggest = rects.EnumerateArray()
+                .Select(r => (Id: Parser.Str(r, "pane_id"), W: r.GetProperty("rect").GetProperty("width").GetInt32(), H: r.GetProperty("rect").GetProperty("height").GetInt32()))
+                .Where(r => r.Id != null).OrderByDescending(r => r.W * r.H).FirstOrDefault();
+            if (biggest.Id == null) return null;
+            // A terminal cell is about twice as tall as it is wide: wide on screen means more than twice as many columns as rows.
+            var direction = biggest.W > 2 * biggest.H ? "right" : "down";
+            var label = Labels(Result("tab", "list"), "tabs", "tab_id").GetValueOrDefault(tab) ?? Path.GetFileName(want);
+            return new Split(biggest.Id, direction, label);
+        }
+        catch (Exception e) when (e is JsonException or InvalidOperationException or KeyNotFoundException or FormatException)
+        {
+            return null;
+        }
     }
 
     /// <summary>
-    /// herdr agent start, retried while herdr reports <c>agent_pane_busy</c>: a new tab's shell is still running its
+    /// herdr agent start, retried while herdr reports <c>agent_pane_busy</c>: a new pane's shell is still running its
     /// startup files (path_helper, rc scripts) for a moment, and herdr only starts an agent at an idle prompt. How long
     /// that takes depends on the machine and the shell config, so wait up to Herdr:ShellReadySeconds (default 15).
     /// </summary>
@@ -225,7 +292,7 @@ sealed class Herdr(IConfiguration cfg, ArchivePaths paths, Db db, ILogger<Herdr>
                 TimeSpan.FromSeconds(40));
             var busy = code != 0 && (err.Contains("agent_pane_busy") || stdout.Contains("agent_pane_busy"));
             if (!busy || DateTime.UtcNow >= deadline)
-                return (code, busy ? $"the new tab's shell was still busy after {cfg.GetValue("Herdr:ShellReadySeconds", 15)} s (Herdr:ShellReadySeconds): {err.Trim()}" : err);
+                return (code, busy ? $"the new pane's shell was still busy after {cfg.GetValue("Herdr:ShellReadySeconds", 15)} s (Herdr:ShellReadySeconds): {err.Trim()}" : err);
             Sleep(TimeSpan.FromMilliseconds(250));
         }
     }
