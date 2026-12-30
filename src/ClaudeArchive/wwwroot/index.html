@@ -87,6 +87,8 @@ mark { background: var(--mark); color: inherit; border-radius: 2px; }
 .msg .who b { color: var(--text); }
 .msg .acts { visibility: hidden; display: inline-flex; gap: 4px; } .msg:hover .acts { visibility: visible; }
 .msg .acts button { font-size: 11px; padding: 0 6px; }
+/* A header repeating the one above it, with only hidden records between: just its copy buttons, on hover. */
+.msg .who.dup { position: absolute; top: -2px; right: 0; z-index: 1; } .msg .who.dup .acts { background: var(--bg); border-radius: 6px; padding-left: 4px; } .msg .who.dup > :not(.acts) { display: none; }
 .msg.user .body { background: var(--user); border-radius: 8px; padding: 6px 10px; }
 .msg.target { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 6px; }
 .tool { font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; margin: 3px 0; }
@@ -499,12 +501,14 @@ async function openSession(pane, id, target, offset) {
     const k = b.dataset.show, on = !shown(k);
     localStorage.setItem("show." + k, on ? "1" : "0");
     b.classList.toggle("on", on); ms.classList.toggle("no-" + k, !on);
+    groupHeaders(ms);
   };
   if (data.offset > 0) ms.insertAdjacentHTML("beforeend", `<button id="earlier">Load earlier records (${data.offset} before)</button>`);
   ms.insertAdjacentHTML("beforeend", renderMessages(data.messages, s.subagents || [], id, target));
   if (data.offset + data.messages.length < data.total)
     ms.insertAdjacentHTML("beforeend", `<button id="later">Load later records (${data.total - data.offset - data.messages.length} more)</button>`);
   wireMessages(ms, id);
+  groupHeaders(ms);
   $("#earlier", ms)?.addEventListener("click", () => openSession(pane, id, null, Math.max(0, data.offset - 1500)));
   $("#later", ms)?.addEventListener("click", () => openSession(pane, id, null, data.offset + data.messages.length));
   if (target) { const t = ms.querySelector(".target"); if (t) t.scrollIntoView({ block: "center" }); }
@@ -534,6 +538,17 @@ async function showSummary(box, id) {
     showSummary(box, id);
   };
 }
+// With records hidden, replies that were apart become neighbours: show one header for the run, as for one message.
+function groupHeaders(ms) {
+  let prev = null;
+  for (const el of ms.children) {
+    if (!el.offsetParent) continue; // hidden
+    if (!el.matches(".msg")) { prev = null; continue; }
+    const h = el.querySelector(":scope > .who");
+    if (h) h.classList.toggle("dup", prev === el.dataset.who);
+    prev = el.dataset.who;
+  }
+}
 function renderMessages(rows, subagents, sid, target) {
   const results = new Map(rows.filter(r => r.kind === "tool_result" && r.tool_use_id).map(r => [r.tool_use_id, r]));
   const subs = new Map(subagents.filter(x => x.parent_tool_use_id).map(x => [x.parent_tool_use_id, x]));
@@ -560,7 +575,7 @@ function renderMessages(rows, subagents, sid, target) {
     const body = r.kind === "tool_result" ? `<pre>${esc(r.text)}</pre>` : r.kind === "compact" || r.is_meta || r.role === "system"
       ? `<details><summary class="meta">${esc(r.text.split("\n")[0].slice(0, 140))}</summary><div class="md">${md(r.text)}</div></details>` : `<div class="md">${md(r.text)}</div>`;
     const hide = r.kind === "tool_result" ? " k-tools" : r.kind !== "compact" && (r.is_meta || r.role === "system") ? " k-meta" : "";
-    out.push(`<div class="msg ${r.role === "user" && !r.is_meta && r.kind === "text" ? "user" : ""}${hide}${tgt}" data-uuid="${esc(r.uuid)}" data-id="${r.id}">
+    out.push(`<div class="msg ${r.role === "user" && !r.is_meta && r.kind === "text" ? "user" : ""}${hide}${tgt}" data-uuid="${esc(r.uuid)}" data-id="${r.id}" data-who="${esc(who)}">
       ${key !== lastKey ? `<div class="who"><b>${esc(who)}</b> <span>${when(r.ts)}</span> ${acts}</div>` : ""}<div class="body">${body}</div></div>`);
     lastKey = key;
   }
