@@ -71,6 +71,8 @@ mark { background: var(--mark); color: inherit; border-radius: 2px; }
 .side div { padding: 5px 8px; border-radius: 6px; cursor: pointer; display: flex; justify-content: space-between; gap: 6px; }
 .side div:hover { background: var(--soft); } .side div.cur { background: var(--accent-soft); color: var(--accent); }
 .side .n { color: var(--muted); font-size: 12px; }
+.side div[hidden] { display: none; }
+.side input { position: sticky; top: -8px; z-index: 1; width: 100%; box-sizing: border-box; margin-bottom: 6px; box-shadow: 0 -8px 0 var(--bg); }
 .sess { width: 360px; flex: none; overflow: auto; border-right: 1px solid var(--line); }
 .sess .row { padding: 8px 12px; border-bottom: 1px solid var(--line); cursor: pointer; }
 .sess .row:hover { background: var(--soft); } .sess .row.cur { background: var(--accent-soft); }
@@ -405,6 +407,7 @@ async function Search(p) {
 }
 
 // ---------------------------------------------------------------- Sessions and the transcript viewer
+let projectFilter = ""; // kept while the page is open, so picking a project doesn't clear it
 async function Sessions(p, m) {
   // The three columns are one selection: project, then session, then its transcript. Opening a session keeps the project
   // and the list as they are; a link straight to a session (from Recent, Search or a ref) selects its project.
@@ -425,8 +428,22 @@ async function Sessions(p, m) {
     if (s?.kind === "main" && s.encoded_dir) { project = s.encoded_dir; history.replaceState(null, "", url(location.pathname) + location.hash); }
   }
   const ps = await projects(headless);
-  $("#pl").innerHTML = `<div class="${project ? "" : "cur"}" data-p="">All projects <span class="n">${num(ps.reduce((a, x) => a + x.sessions, 0))}</span></div>` +
+  $("#pl").innerHTML = `<input type="search" id="pf" placeholder="Filter projects" value="${esc(projectFilter)}">` +
+    `<div class="${project ? "" : "cur"}" data-p="">All projects <span class="n">${num(ps.reduce((a, x) => a + x.sessions, 0))}</span></div>` +
     ps.map(x => `<div class="${x.encoded_dir === project ? "cur" : ""}" data-p="${esc(x.encoded_dir)}" title="${esc(x.cwd)}">${esc(x.label)} <span class="n">${x.sessions}</span></div>`).join("");
+  // Narrows the list as you type, on the name and the folder. Enter opens the first match; Escape clears.
+  const filterProjects = () => {
+    const words = projectFilter.toLowerCase().split(/\s+/).filter(Boolean);
+    for (const d of $("#pl").querySelectorAll("[data-p]:not([data-p=''])"))
+      d.hidden = !words.every(w => (d.textContent + " " + d.title).toLowerCase().includes(w));
+  };
+  const pf = $("#pf");
+  pf.oninput = () => { projectFilter = pf.value; filterProjects(); };
+  pf.onkeydown = e => {
+    if (e.key === "Enter") $("#pl").querySelector("[data-p]:not([data-p='']):not([hidden])")?.click();
+    else if (e.key === "Escape" && pf.value) { e.preventDefault(); e.stopPropagation(); pf.value = projectFilter = ""; filterProjects(); }
+  };
+  filterProjects();
   $("#pl .cur")?.scrollIntoView({ block: "nearest" });
   for (const d of main.querySelectorAll("[data-p]")) d.onclick = () => go("/?" + qs({ view: "sessions", project: d.dataset.p, headless: headless ? 1 : "" }));
   $("#fq").onkeydown = e => { if (e.key === "Enter") go(url("/", { q: e.target.value }), true); };
