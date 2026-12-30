@@ -232,9 +232,9 @@ function route() {
 
 // ---------------------------------------------------------------- Recent
 // Headless runs (claude -p, the SDK, temporary folders) are hidden unless a view's "headless" toggle is on (headless=1).
-const projectsCache = {};
 const hl = on => on ? "true" : "false";
-const projects = async (headless = false) => projectsCache[headless] ??= label(await api("/api/projects?" + qs({ headless: hl(headless) })));
+// Not cached: a project can appear while the page is open.
+const projects = async (headless = false) => label(await api("/api/projects?" + qs({ headless: hl(headless) })));
 // Folder names repeat (many repos are called "repo"): label duplicates with their parent folder.
 function label(ps) {
   const n = {}; for (const p of ps) n[p.display_name] = (n[p.display_name] || 0) + 1;
