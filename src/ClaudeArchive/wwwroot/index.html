@@ -81,6 +81,7 @@ mark { background: var(--mark); color: inherit; border-radius: 2px; }
 .head { padding: 14px 20px; border-bottom: 1px solid var(--line); background: var(--panel); }
 .head h2 { margin: 0 0 6px; font-size: 18px; }
 .msgs { padding: 10px 20px 40px; max-width: 1000px; }
+.no-tools :is(.tool, .k-tools):not(.target), .no-thinking .think:not(.target), .no-meta .k-meta:not(.target) { display: none; }
 .msg { margin: 10px 0; position: relative; }
 .msg .who { font-size: 12px; color: var(--muted); display: flex; gap: 8px; align-items: center; }
 .msg .who b { color: var(--text); }
@@ -469,6 +470,9 @@ async function Sessions(p, m) {
   else if (project && !q && rows.length) { history.replaceState(null, "", url(`/s/${rows[0].id}`)); select(rows[0].id); await openSession($("#rd"), rows[0].id); }
 }
 
+// What the transcript shows besides prompts and replies. All off until turned on; the browser remembers the choice.
+const SHOW = { tools: "Tool calls, their results and subagent runs", thinking: "Claude's thinking, where the transcript has its text", meta: "Meta and system notes" };
+const shown = k => localStorage.getItem("show." + k) === "1";
 const toolSummary = t => { const i = t.indexOf(": "); return i > 0 ? `<b>${esc(t.slice(0, i))}</b>${esc(t.slice(i))}` : `<b>${esc(t)}</b>`; };
 async function openSession(pane, id, target, offset) {
   let data;
@@ -483,12 +487,19 @@ async function openSession(pane, id, target, offset) {
     <div class="meta" style="margin-top:4px"><span>${s.prompt_count} prompts · ${num(s.message_count)} records</span>
       <span>tokens: ${num(s.input_tokens)} in · ${num(s.output_tokens)} out · ${num(s.cache_read_tokens)} cache read · ${num(s.cache_write_tokens)} cache write</span>
       ${prs.map(u => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(u.replace(/^https:\/\/github.com\//, ""))}</a>`).join(" ")}
+      <span style="white-space:nowrap">show: ${Object.entries(SHOW).map(([k, t]) => `<button data-show="${k}" class="tog ${shown(k) ? "on" : ""}" title="${esc(t)}">${k}</button>`).join(" ")}</span>
       <button id="cref">copy ref</button> <a href="/raw/${esc(id)}" download>download raw</a> <code style="font-size:11px">${esc(id)}</code></div>
     ${s.kind === "main" ? `<div class="summary" id="sum"><span class="meta">Loading summary…</span></div>` : ""}</div>
     <div class="msgs" id="ms"></div>`;
   $("#cref").onclick = e => copy(refUrl(id), e.target);
   if (s.kind === "main") showSummary($("#sum"), id);
   const ms = $("#ms");
+  for (const k in SHOW) ms.classList.toggle("no-" + k, !shown(k));
+  for (const b of pane.querySelectorAll("[data-show]")) b.onclick = () => {
+    const k = b.dataset.show, on = !shown(k);
+    localStorage.setItem("show." + k, on ? "1" : "0");
+    b.classList.toggle("on", on); ms.classList.toggle("no-" + k, !on);
+  };
   if (data.offset > 0) ms.insertAdjacentHTML("beforeend", `<button id="earlier">Load earlier records (${data.offset} before)</button>`);
   ms.insertAdjacentHTML("beforeend", renderMessages(data.messages, s.subagents || [], id, target));
   if (data.offset + data.messages.length < data.total)
@@ -533,19 +544,23 @@ function renderMessages(rows, subagents, sid, target) {
     if (r.kind === "tool_result" && r.tool_use_id && rows.some(x => x.kind === "tool_use" && x.tool_use_id === r.tool_use_id)) continue; // shown under its call
     if (r.kind === "tool_use") {
       const res = results.get(r.tool_use_id), sub = subs.get(r.tool_use_id);
-      out.push(`<details class="tool${res?.is_error ? " err" : ""}${tgt}" data-uuid="${esc(r.uuid)}"><summary>${toolSummary(r.text)}</summary>
+      // A link to the result's record lands on its call, which must then show even with tools off.
+      const at = tgt || (res && res.uuid === target ? " target" : "");
+      out.push(`<details class="tool${res?.is_error ? " err" : ""}${at}" data-uuid="${esc(r.uuid)}"><summary>${toolSummary(r.text)}</summary>
         ${res ? `<pre>${esc(res.text)}</pre>` : `<pre>(no result recorded)</pre>`}</details>`);
-      if (sub) out.push(`<div class="sub"><a href="#" data-sub="${esc(sub.id)}">▸ subagent: ${esc(sub.title)}</a> <span class="meta">${num(sub.message_count)} records</span><div></div></div>`);
+      if (sub) out.push(`<div class="sub k-tools"><a href="#" data-sub="${esc(sub.id)}">▸ subagent: ${esc(sub.title)}</a> <span class="meta">${num(sub.message_count)} records</span><div></div></div>`);
       lastKey = null; continue;
     }
     if (r.kind === "compact_boundary") { out.push(`<div class="boundary${tgt}">${esc(r.text)}</div>`); lastKey = null; continue; }
-    if (r.kind === "thinking") { out.push(`<details class="think${tgt}"><summary>thinking</summary><div class="md">${md(r.text)}</div></details>`); continue; }
+    // Claude Code often records that Claude thought, but not what: skip those.
+    if (r.kind === "thinking") { if (r.text.trim()) out.push(`<details class="think${tgt}"><summary>thinking</summary><div class="md">${md(r.text)}</div></details>`); continue; }
     const who = r.kind === "compact" ? "Compaction summary (written by the model)" : r.kind === "tool_result" ? "Tool result"
       : r.role === "user" ? (r.is_meta ? "User (meta)" : "You") : r.role === "assistant" ? "Claude" : "System";
     const key = r.uuid + who;
     const body = r.kind === "tool_result" ? `<pre>${esc(r.text)}</pre>` : r.kind === "compact" || r.is_meta || r.role === "system"
       ? `<details><summary class="meta">${esc(r.text.split("\n")[0].slice(0, 140))}</summary><div class="md">${md(r.text)}</div></details>` : `<div class="md">${md(r.text)}</div>`;
-    out.push(`<div class="msg ${r.role === "user" && !r.is_meta && r.kind === "text" ? "user" : ""}${tgt}" data-uuid="${esc(r.uuid)}" data-id="${r.id}">
+    const hide = r.kind === "tool_result" ? " k-tools" : r.kind !== "compact" && (r.is_meta || r.role === "system") ? " k-meta" : "";
+    out.push(`<div class="msg ${r.role === "user" && !r.is_meta && r.kind === "text" ? "user" : ""}${hide}${tgt}" data-uuid="${esc(r.uuid)}" data-id="${r.id}">
       ${key !== lastKey ? `<div class="who"><b>${esc(who)}</b> <span>${when(r.ts)}</span> ${acts}</div>` : ""}<div class="body">${body}</div></div>`);
     lastKey = key;
   }
