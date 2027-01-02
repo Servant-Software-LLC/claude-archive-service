@@ -144,6 +144,11 @@ public class IndexerTests : IDisposable
         Assert.NotEmpty(_env.Db.Search(new SearchFilter { Q = "widget" }));
         Assert.Empty(_env.Db.Search(new SearchFilter { Q = "logrotate", Role = "user" }));
         Assert.Single(_env.Db.Search(new SearchFilter { Q = "logrotate", Kind = "tool_use" }));
+        // Without tools: no calls or results, unless that kind is asked for.
+        Assert.Contains(_env.Db.Search(new SearchFilter { Q = "logrotate" }), h => (string)h["kind"]! == "tool_use");
+        Assert.DoesNotContain(_env.Db.Search(new SearchFilter { Q = "logrotate", IncludeTools = false }), h => (string)h["kind"]! is "tool_use" or "tool_result");
+        Assert.NotEmpty(_env.Db.Search(new SearchFilter { Q = "widget", IncludeTools = false }));
+        Assert.Single(_env.Db.Search(new SearchFilter { Q = "logrotate", Kind = "tool_use", IncludeTools = false }));
         // Thinking is hidden unless asked for.
         Assert.Empty(_env.Db.Search(new SearchFilter { Q = "nightly" }));
         Assert.Single(_env.Db.Search(new SearchFilter { Q = "nightly", IncludeThinking = true }));

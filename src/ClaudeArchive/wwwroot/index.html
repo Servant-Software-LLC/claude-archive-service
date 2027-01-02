@@ -346,13 +346,14 @@ async function Recent(p) {
 // ---------------------------------------------------------------- Search
 async function Search(p) {
   const f = Object.fromEntries(["q", "project", "role", "kind", "from", "to", "branch", "model", "sort"].map(k => [k, p.get(k) || ""]));
-  const flags = { thinking: p.get("thinking") === "true", meta: p.get("meta") === "true", subagents: p.get("subagents") === "true", headless: p.get("headless") === "true" };
+  const flags = { tools: p.get("tools") === "true", thinking: p.get("thinking") === "true", meta: p.get("meta") === "true", subagents: p.get("subagents") === "true", headless: p.get("headless") === "true" };
   main.innerHTML = `<div class="view"><div class="bar">
       <input type="search" id="sq" placeholder='Search everything: words, "exact phrase", a OR b, prefix*' value="${esc(f.q)}">
       <select id="sp">${await projectOptions(f.project, flags.headless)}</select>
       <select id="sr">${["", "user", "assistant", "system"].map(r => `<option value="${r}" ${f.role === r ? "selected" : ""}>${r || "any role"}</option>`).join("")}</select>
       <select id="sk">${["", "text", "tool_use", "tool_result", "thinking", "compact"].map(r => `<option value="${r}" ${f.kind === r ? "selected" : ""}>${r || "any kind"}</option>`).join("")}</select>
       <input type="date" id="sf" value="${esc(f.from)}" title="from"> <input type="date" id="st" value="${esc(f.to)}" title="to">
+      <button data-flag="tools" class="tog ${flags.tools ? "on" : ""}" title="Tool calls and their results. Hidden unless this is on, or you pick one of them as the kind.">tools</button>
       <button data-flag="thinking" class="tog ${flags.thinking ? "on" : ""}">thinking</button>
       <button data-flag="meta" class="tog ${flags.meta ? "on" : ""}">meta</button>
       <button data-flag="subagents" class="tog ${flags.subagents ? "on" : ""}">subagents</button>
@@ -380,7 +381,7 @@ async function Search(p) {
   if (p.get("find") === "1") { $("#fsbox").hidden = false; }
   const run = (patch = {}) => {
     const v = { ...f, q: $("#sq").value, project: $("#sp").value, role: $("#sr").value, kind: $("#sk").value, from: $("#sf").value, to: $("#st").value,
-                thinking: flags.thinking ? "true" : "", meta: flags.meta ? "true" : "", subagents: flags.subagents ? "true" : "", headless: flags.headless ? "true" : "", ...patch };
+                tools: flags.tools ? "true" : "", thinking: flags.thinking ? "true" : "", meta: flags.meta ? "true" : "", subagents: flags.subagents ? "true" : "", headless: flags.headless ? "true" : "", ...patch };
     go("/?" + qs({ view: "search", ...v }), true);
   };
   $("#sq").onkeydown = e => { if (e.key === "Enter") run(); };
@@ -397,7 +398,7 @@ async function Search(p) {
   const list = $("#sl");
   if (!f.q && !f.project && !f.from) { list.innerHTML = `<div class="empty">Type a query and press Enter. Press <kbd>/</kbd> anywhere to search.</div>`; return; }
   try {
-    const hits = await api("/api/search?" + qs({ ...f, thinking: flags.thinking, meta: flags.meta, subagents: flags.subagents ? "true" : "false", headless: hl(flags.headless), limit: 100 }));
+    const hits = await api("/api/search?" + qs({ ...f, tools: flags.tools ? "true" : "false", thinking: flags.thinking, meta: flags.meta, subagents: flags.subagents ? "true" : "false", headless: hl(flags.headless), limit: 100 }));
     list.innerHTML = hits.length ? hits.map(h => `<div class="card" data-session="${esc(h.session_id)}" data-uuid="${esc(h.uuid)}">
         <div class="meta"><b>${esc(h.project)}</b> <a href="/s/${esc(h.session_id)}/${esc(h.uuid)}">${esc(h.title)}</a> <span>${when(h.ts)}</span>
           <span class="badge">${esc(h.kind === "tool_use" ? "tool" : h.role + " · " + h.kind)}</span>

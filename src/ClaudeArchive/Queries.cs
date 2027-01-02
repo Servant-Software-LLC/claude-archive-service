@@ -18,6 +18,8 @@ sealed record SearchFilter
     public bool IncludeMeta { get; init; }
     public bool IncludeThinking { get; init; }
     public bool IncludeSubagents { get; init; } = true;
+    /// <summary>Tool calls and their results. Asking for one of those kinds includes it either way.</summary>
+    public bool IncludeTools { get; init; } = true;
     /// <summary>Only these sessions (live in herdr); null means no restriction.</summary>
     public IReadOnlyCollection<string>? SessionIds { get; init; }
     /// <summary>Headless.Args(false) to leave headless runs out; the default includes them.</summary>
@@ -66,6 +68,7 @@ sealed partial class Db
             AND ($meta = 1 OR m.is_meta = 0)
             AND ($thinking = 1 OR m.kind <> 'thinking' OR $kind = 'thinking')
             AND ($subagents = 1 OR s.kind = 'main')
+            AND ($tools = 1 OR m.kind NOT IN ('tool_use', 'tool_result') OR m.kind = $kind)
             AND ($project IS NULL OR p.display_name = $project OR p.encoded_dir = $project OR p.cwd = $project)
             AND ($session IS NULL OR m.session_id = $session OR s.parent_session_id = $session)
             AND ($from IS NULL OR m.ts >= $from) AND ($to IS NULL OR m.ts < $to)
@@ -78,6 +81,7 @@ sealed partial class Db
         (string, object?)[] args =
         [
             ("$q", f.Q), ("$meta", f.IncludeMeta ? 1 : 0), ("$thinking", f.IncludeThinking ? 1 : 0), ("$subagents", f.IncludeSubagents ? 1 : 0),
+            ("$tools", f.IncludeTools ? 1 : 0),
             ("$project", f.Project), ("$session", f.Session), ("$from", f.From), ("$to", f.To), ("$role", f.Role), ("$kind", f.Kind),
             ("$branch", f.Branch), ("$model", f.Model),
             ("$ids", f.SessionIds is { } ids ? System.Text.Json.JsonSerializer.Serialize(ids) : null),

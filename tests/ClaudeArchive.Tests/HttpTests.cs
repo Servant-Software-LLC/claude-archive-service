@@ -98,6 +98,17 @@ public class HttpTests : IClassFixture<AppFactory>
     }
 
     [Fact]
+    public async Task Search_leaves_tools_out_only_when_asked()
+    {
+        var c = await Indexed();
+        async Task<List<string?>> Kinds(string query) => (await c.GetFromJsonAsync<JsonElement>("/api/search?q=logrotate" + query))
+            .EnumerateArray().Select(h => h.GetProperty("kind").GetString()).ToList();
+        Assert.Contains("tool_use", await Kinds(""));
+        Assert.DoesNotContain("tool_use", await Kinds("&tools=false"));
+        Assert.Contains("tool_use", await Kinds("&tools=false&kind=tool_use"));
+    }
+
+    [Fact]
     public async Task Search_with_bad_syntax_still_answers()
     {
         var c = await Indexed();

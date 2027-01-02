@@ -94,14 +94,14 @@ static class Api
         // ---- search and browse ----
 
         app.MapGet("/api/search", (HttpRequest req, string? q, string? project, string? session, string? from, string? to, string? role,
-            string? kind, string? branch, string? model, bool? meta, bool? thinking, bool? subagents, string? sort, int? limit, int? offset,
+            string? kind, string? branch, string? model, bool? meta, bool? thinking, bool? subagents, bool? tools, string? sort, int? limit, int? offset,
             LiveSessions live, bool? live_only, bool? headless) =>
         {
             var f = new SearchFilter
             {
                 Q = q, Project = project, Session = session, From = Time(from), To = Time(to, endOfDay: true), Role = role, Kind = kind,
                 Branch = branch, Model = model, IncludeMeta = meta == true, IncludeThinking = thinking == true,
-                IncludeSubagents = subagents != false, Recent = sort == "recent", Limit = limit ?? 50, Offset = offset ?? 0,
+                IncludeSubagents = subagents != false, IncludeTools = tools != false, Recent = sort == "recent", Limit = limit ?? 50, Offset = offset ?? 0,
                 SessionIds = live_only == true ? live.SessionIds : null, Headless = Hl(headless),
             };
             try { return Results.Ok(WithRefs(BaseUrl(req), db.Search(f))); }
